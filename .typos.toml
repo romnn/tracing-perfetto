@@ -3,7 +3,7 @@ ignore-files = true
 extend-exclude = [
   # Upstream Perfetto sources and the bindings prost generates from them.
   "protos/**",
-  "src/generated/**",
+  "crates/tracing-perfetto/src/generated/**",
 ]
 
 [default]

@@ -289,8 +289,8 @@ clock snapshot.
 
 ## Development
 
-The Perfetto bindings in `src/generated/` are committed, so building the crate needs neither
-`protoc` nor a build script.
+The Perfetto bindings in `crates/tracing-perfetto/src/generated/` are committed, so building the
+crate needs neither `protoc` nor a build script.
 `task protos:update` fetches the trace proto of the Perfetto release named in `taskfile.yaml`
 and regenerates them; `task protos` regenerates them from the current `protos/`.
 
