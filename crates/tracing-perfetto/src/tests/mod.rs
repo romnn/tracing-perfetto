@@ -255,6 +255,8 @@ fn instant_marked<'a>(trace: &'a idl::Trace, marker: &str) -> Result<Instant<'a>
 /// The slice's end then carries the name of the slice it ends, which [`replay_slices`] checks.
 fn close_labeled(span: tracing::Span, name: &str) {
     span.record("closes", name);
+    // Closing the span is what this function is for.
+    // ast-grep-ignore: no-explicit-drop
     drop(span);
 }
 

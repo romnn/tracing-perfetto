@@ -382,7 +382,6 @@ fn finish_from_the_writer_on_the_sampler_thread_returns() -> Result<()> {
         std::mem::forget(layer);
         return fail!("the writer's finish deadlocked");
     };
-    drop(layer);
     verify_that!(result, ok(anything()))
 }
 

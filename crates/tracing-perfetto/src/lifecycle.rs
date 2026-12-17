@@ -110,16 +110,17 @@ impl TraceLifecycle {
         }
 
         // Any other thread
-        #[cfg(test)]
-        let sampler_join = crate::sink::lock_counting_contention(
-            &self.sampler_join,
-            &self.sampler_join_contentions,
-        );
-        #[cfg(not(test))]
-        let sampler_join = self.sampler_join.lock();
-        let exit = self.join_sampler();
-        drop(sampler_join);
-        drop(exit);
+        // The sampler's exit is dropped only after the block releases the join lock.
+        let _exit = {
+            let _sampler_join = cfg_select! {
+                test => crate::sink::lock_counting_contention(
+                    &self.sampler_join,
+                    &self.sampler_join_contentions,
+                ),
+                _ => self.sampler_join.lock(),
+            };
+            self.join_sampler()
+        };
     }
 
     /// Stops the sampler and waits for its thread to exit, unless no sampler runs or another

@@ -137,9 +137,7 @@ fn finish_flushes_a_buffering_writer() -> Result<()> {
 
     finish.finish().or_fail()?;
 
-    expect_every_job_recorded(&output.flushed.lock())?;
-    drop(dispatch);
-    Ok(())
+    expect_every_job_recorded(&output.flushed.lock())
 }
 
 /// Dropping a layer that writes to a buffering writer flushes it, so the output holds the whole
@@ -173,7 +171,6 @@ fn finish_returns_the_flush_error() {
 
     expect_that!(finish.finish(), err(displays_as(eq(FLUSH_ERROR))));
     expect_that!(finish.finish(), ok(anything()));
-    drop(dispatch);
 }
 
 /// The message of the error that a [`FailingFlushWriter`] returns from every write.
@@ -265,7 +262,6 @@ fn a_finish_inside_a_failing_flush_reports_only_the_first_failure() -> Result<()
         return fail!("a finish waited for the flush that called it");
     };
     let nested_finish = state.nested_finish.lock().take().or_fail()?;
-    drop(dispatch);
 
     // The write's error is reported once, and the flush's error never.
     let reported: Vec<String> = [nested_finish, flushing, later]
@@ -360,50 +356,54 @@ fn finish_waits_for_a_write_in_progress_and_nothing_follows() -> Result<()> {
     });
     let finish = layer.finish_handle();
     let observer = layer.finish_handle();
-    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    // The dispatch is dropped at the end of this block, before the output is read, so that the
+    // check below also covers what dropping it writes.
+    let finish_return = {
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
 
-    // Another thread closes a span, and the writer holds the end of its slice.
-    std::thread::spawn({
-        let dispatch = dispatch.clone();
-        move || tracing::dispatcher::with_default(&dispatch, || drop(info_span!("held")))
-    });
-    held_receiver.recv_timeout(FINISH_BOUND).or_fail()?;
+        // Another thread closes a span, and the writer holds the end of its slice.
+        std::thread::spawn({
+            let dispatch = dispatch.clone();
+            move || tracing::dispatcher::with_default(&dispatch, || drop(info_span!("held")))
+        });
+        held_receiver.recv_timeout(FINISH_BOUND).or_fail()?;
 
-    // Finish on a third thread while the end is held.
-    let (returned, returns) = mpsc::channel();
-    std::thread::spawn({
-        let state = Arc::clone(&state);
-        move || {
-            let result = finish.finish();
-            let finish_return = FinishReturn {
-                written: state.output.lock().len(),
-                result,
-            };
-            returned.send(finish_return).ok();
+        // Finish on a third thread while the end is held.
+        let (returned, returns) = mpsc::channel();
+        std::thread::spawn({
+            let state = Arc::clone(&state);
+            move || {
+                let result = finish.finish();
+                let finish_return = FinishReturn {
+                    written: state.output.lock().len(),
+                    result,
+                };
+                returned.send(finish_return).ok();
+            }
+        });
+
+        // The finish waits for the held write before the test releases it, and has not returned.
+        if !wait_until(FINISH_BOUND, || observer.sink_close_contentions() == 1) {
+            std::mem::forget(dispatch);
+            return fail!("the finish never waited for the write in progress");
         }
-    });
+        let early_return = returns.try_recv();
+        expect_that!(
+            early_return.is_ok(),
+            eq(false),
+            "the finish returned while a write was held"
+        );
+        release.send(()).or_fail()?;
+        let Ok(finish_return) = early_return.or_else(|_| returns.recv_timeout(FINISH_BOUND)) else {
+            // Dropping the layer would finish it too, which waits for the stuck finish.
+            std::mem::forget(dispatch);
+            return fail!("the finish did not return after the write was released");
+        };
 
-    // The finish waits for the held write before the test releases it, and has not returned.
-    if !wait_until(FINISH_BOUND, || observer.sink_close_contentions() == 1) {
-        std::mem::forget(dispatch);
-        return fail!("the finish never waited for the write in progress");
-    }
-    let early_return = returns.try_recv();
-    expect_that!(
-        early_return.is_ok(),
-        eq(false),
-        "the finish returned while a write was held"
-    );
-    release.send(()).or_fail()?;
-    let Ok(finish_return) = early_return.or_else(|_| returns.recv_timeout(FINISH_BOUND)) else {
-        // Dropping the layer would finish it too, which waits for the stuck finish.
-        std::mem::forget(dispatch);
-        return fail!("the finish did not return after the write was released");
+        // A span recorded after the finish writes nothing.
+        tracing::dispatcher::with_default(&dispatch, || drop(info_span!("after_finish")));
+        finish_return
     };
-
-    // A span recorded after the finish writes nothing.
-    tracing::dispatcher::with_default(&dispatch, || drop(info_span!("after_finish")));
-    drop(dispatch);
 
     // The finish returned after the held end landed, and nothing reached the writer after it.
     expect_that!(finish_return.result, ok(anything()));
@@ -550,6 +550,5 @@ fn finish_from_inside_a_write_ends_the_trace_after_that_write() -> Result<()> {
     };
     expect_that!(later_finish, ok(anything()));
     expect_eq!(Arc::strong_count(&layer_sink), 2);
-    drop(dispatch);
     Ok(())
 }

@@ -8,20 +8,9 @@ use prost::Message;
 ///
 /// The underlying protobuf decode error is available through
 /// [`source`](std::error::Error::source).
-#[derive(Debug)]
-pub struct DecodeError(prost::DecodeError);
-
-impl std::fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("invalid perfetto trace")
-    }
-}
-
-impl std::error::Error for DecodeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
+#[derive(Debug, thiserror::Error)]
+#[error("invalid perfetto trace")]
+pub struct DecodeError(#[source] prost::DecodeError);
 
 /// Decodes a perfetto trace buffer and returns the literal names of its track events.
 ///

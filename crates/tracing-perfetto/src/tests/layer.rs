@@ -353,7 +353,6 @@ fn zero_interval_samples_at_most_once_per_millisecond() -> Result<()> {
         };
         expect_that!(later.saturating_sub(*earlier), ge(min_interval_nanos));
     }
-    drop(layer);
     Ok(())
 }
 

@@ -250,24 +250,25 @@ fn each_span_has_its_own_correlation_id() -> Result<()> {
 fn future_polled_on_two_threads_has_an_entered_slice_on_each() -> Result<()> {
     let (layer, output) = annotated_layer();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let span = tracing::dispatcher::with_default(&dispatch, || trace_span!("polled"));
+    {
+        let span = tracing::dispatcher::with_default(&dispatch, || trace_span!("polled"));
 
-    // The future is pending on its first poll and ready on its second, each on its own thread.
-    let mut polls = 0;
-    let mut future = Box::pin(
-        std::future::poll_fn(move |_| {
-            polls += 1;
-            if polls == 1 {
-                Poll::Pending
-            } else {
-                Poll::Ready(())
-            }
-        })
-        .instrument(span),
-    );
-    expect_true!(poll_on_thread("first poller", &mut future)?.is_pending());
-    expect_true!(poll_on_thread("second poller", &mut future)?.is_ready());
-    drop(future);
+        // The future is pending on its first poll and ready on its second, each on its own thread.
+        let mut polls = 0;
+        let mut future = Box::pin(
+            std::future::poll_fn(move |_| {
+                polls += 1;
+                if polls == 1 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .instrument(span),
+        );
+        expect_true!(poll_on_thread("first poller", &mut future)?.is_pending());
+        expect_true!(poll_on_thread("second poller", &mut future)?.is_ready());
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -305,15 +306,16 @@ fn out_of_order_exit_resumes_the_slices_entered_after_it() -> Result<()> {
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
     // The outer span exits while the inner one is still entered.
-    let outer = trace_span!("outer");
-    let inner = trace_span!("inner");
-    let outer_entered = outer.enter();
-    let inner_entered = inner.enter();
-    drop(outer_entered);
-    tracing::info!(marker = "between the exits");
-    drop(inner_entered);
-    drop(inner);
-    drop(outer);
+    {
+        let outer = trace_span!("outer");
+        let inner = trace_span!("inner");
+        let outer_entered = outer.enter();
+        let _inner_entered = inner.enter();
+        // No scope exits the outer span before the inner one.
+        // ast-grep-ignore: no-explicit-drop
+        drop(outer_entered);
+        tracing::info!(marker = "between the exits");
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -360,13 +362,14 @@ fn reentered_span_nests_a_slice_inside_its_own() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let span = trace_span!("reentered");
-    let outer = span.enter();
-    let inner = span.enter();
-    drop(inner);
-    tracing::info!(marker = "between the exits");
-    drop(outer);
-    drop(span);
+    {
+        let span = trace_span!("reentered");
+        let _outer = span.enter();
+        {
+            let _inner = span.enter();
+        }
+        tracing::info!(marker = "between the exits");
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -397,23 +400,24 @@ fn reentered_span_nests_a_slice_inside_its_own() -> Result<()> {
 fn span_entered_on_two_threads_at_once_nests_on_each() -> Result<()> {
     let (layer, output) = annotated_layer();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let span = tracing::dispatcher::with_default(&dispatch, || trace_span!("shared"));
+    {
+        let span = tracing::dispatcher::with_default(&dispatch, || trace_span!("shared"));
 
-    // Both threads hold the span entered until each has entered it.
-    let both_entered = Barrier::new(2);
-    std::thread::scope(|scope| {
-        for thread_name in ["first enterer", "second enterer"] {
-            std::thread::Builder::new()
-                .name(thread_name.to_string())
-                .spawn_scoped(scope, || {
-                    let _entered = span.enter();
-                    both_entered.wait();
-                })
-                .or_fail()?;
-        }
-        Result::<()>::Ok(())
-    })?;
-    drop(span);
+        // Both threads hold the span entered until each has entered it.
+        let both_entered = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for thread_name in ["first enterer", "second enterer"] {
+                std::thread::Builder::new()
+                    .name(thread_name.to_string())
+                    .spawn_scoped(scope, || {
+                        let _entered = span.enter();
+                        both_entered.wait();
+                    })
+                    .or_fail()?;
+            }
+            Result::<()>::Ok(())
+        })?;
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -570,12 +574,13 @@ fn entered_slices_without_span_lifetimes_carry_the_span_fields() -> Result<()> {
         .with_span_lifetimes(false);
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    // The second entry follows a recorded field.
-    let span = trace_span!("detailed", initial = 1, late = field::Empty);
-    span.in_scope(|| {});
-    span.record("late", 2);
-    span.in_scope(|| {});
-    drop(span);
+    {
+        // The second entry follows a recorded field.
+        let span = trace_span!("detailed", initial = 1, late = field::Empty);
+        span.in_scope(|| {});
+        span.record("late", 2);
+        span.in_scope(|| {});
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -602,11 +607,12 @@ fn entered_slices_leave_the_span_fields_to_the_lifetime_slice() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let span = trace_span!("detailed", initial = 1, late = field::Empty);
-    span.in_scope(|| {});
-    span.record("late", 2);
-    span.in_scope(|| {});
-    drop(span);
+    {
+        let span = trace_span!("detailed", initial = 1, late = field::Empty);
+        span.in_scope(|| {});
+        span.record("late", 2);
+        span.in_scope(|| {});
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -642,11 +648,12 @@ fn unmatched_exit_ends_no_slice() -> Result<()> {
 
     let entered = trace_span!("entered");
     let never_entered = trace_span!("never_entered");
-    let entered_guard = entered.enter();
-    let never_entered_id = never_entered.id().or_fail()?;
-    tracing::dispatcher::get_default(|dispatch| dispatch.exit(&never_entered_id));
-    tracing::info!(parent: None, marker = "after the unmatched exit");
-    drop(entered_guard);
+    {
+        let _entered_guard = entered.enter();
+        let never_entered_id = never_entered.id().or_fail()?;
+        tracing::dispatcher::get_default(|dispatch| dispatch.exit(&never_entered_id));
+        tracing::info!(parent: None, marker = "after the unmatched exit");
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -684,12 +691,12 @@ fn exit_after_finish_writes_nothing() -> Result<()> {
     let finish = layer.finish_handle();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let span = trace_span!("finished");
-    let entered = span.enter();
-    finish.finish().or_fail()?;
-    let finished_length = output.buf.lock().len();
-    drop(entered);
-    drop(span);
+    let finished_length = {
+        let span = trace_span!("finished");
+        let _entered = span.enter();
+        finish.finish().or_fail()?;
+        output.buf.lock().len()
+    };
 
     expect_eq!(output.buf.lock().len(), finished_length);
     let trace = decode(&output)?;
@@ -712,13 +719,14 @@ fn exit_after_finish_writes_nothing() -> Result<()> {
 fn span_entered_at_thread_exit_keeps_an_unfinished_slice() -> Result<()> {
     let (layer, output) = annotated_layer();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let span = tracing::dispatcher::with_default(&dispatch, || trace_span!("left_entered"));
+    {
+        let span = tracing::dispatcher::with_default(&dispatch, || trace_span!("left_entered"));
 
-    // The guard is forgotten, so the thread exits with the span entered.
-    enter_on_thread(&dispatch, "exiting thread", || {
-        std::mem::forget(span.enter());
-    })?;
-    drop(span);
+        // The guard is forgotten, so the thread exits with the span entered.
+        enter_on_thread(&dispatch, "exiting thread", || {
+            std::mem::forget(span.enter());
+        })?;
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;
@@ -792,14 +800,15 @@ fn layers_on_one_registry_keep_separate_entered_stacks() -> Result<()> {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     // Only the second layer records `second_only`, and `both` exits while it is entered.
-    let both = trace_span!("both", first_layer = true);
-    let second_only = trace_span!("second_only");
-    let both_entered = both.enter();
-    let second_only_entered = second_only.enter();
-    drop(both_entered);
-    drop(second_only_entered);
-    drop(second_only);
-    drop(both);
+    {
+        let both = trace_span!("both", first_layer = true);
+        let second_only = trace_span!("second_only");
+        let both_entered = both.enter();
+        let _second_only_entered = second_only.enter();
+        // No scope exits `both` before `second_only`.
+        // ast-grep-ignore: no-explicit-drop
+        drop(both_entered);
+    }
 
     let first = decode(&first_output)?;
     let first_slices = replay_slices(&first)?;
@@ -838,41 +847,42 @@ fn polls_of_concurrent_tokio_tasks_keep_every_track_nested() -> Result<()> {
     const TASKS: usize = 32;
     let (layer, output) = annotated_layer();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .build()
-        .or_fail()?;
+    {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .build()
+            .or_fail()?;
 
-    // Each task yields between instrumented steps, then waits until every task is open.
-    let all_open = Arc::new(tokio::sync::Barrier::new(TASKS));
-    let job = |all_open: Arc<tokio::sync::Barrier>| async move {
-        for _ in 0..3 {
-            tokio::task::yield_now().await;
-            tokio::task::yield_now()
-                .instrument(trace_span!("step"))
-                .await;
-        }
-        all_open.wait().await;
-    };
-    tracing::dispatcher::with_default(&dispatch, || {
-        runtime.block_on(async {
-            let tasks: Vec<_> = (0..TASKS)
-                .map(|_| {
-                    let span = trace_span!("job", { "perfetto.track_name" } = "jobs");
-                    tokio::spawn(
-                        job(Arc::clone(&all_open))
-                            .instrument(span)
-                            .with_subscriber(dispatch.clone()),
-                    )
-                })
-                .collect();
-            for task in tasks {
-                task.await.or_fail()?;
+        // Each task yields between instrumented steps, then waits until every task is open.
+        let all_open = Arc::new(tokio::sync::Barrier::new(TASKS));
+        let job = |all_open: Arc<tokio::sync::Barrier>| async move {
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+                tokio::task::yield_now()
+                    .instrument(trace_span!("step"))
+                    .await;
             }
-            Result::<()>::Ok(())
-        })
-    })?;
-    drop(runtime);
+            all_open.wait().await;
+        };
+        tracing::dispatcher::with_default(&dispatch, || {
+            runtime.block_on(async {
+                let tasks: Vec<_> = (0..TASKS)
+                    .map(|_| {
+                        let span = trace_span!("job", { "perfetto.track_name" } = "jobs");
+                        tokio::spawn(
+                            job(Arc::clone(&all_open))
+                                .instrument(span)
+                                .with_subscriber(dispatch.clone()),
+                        )
+                    })
+                    .collect();
+                for task in tasks {
+                    task.await.or_fail()?;
+                }
+                Result::<()>::Ok(())
+            })
+        })?;
+    }
 
     // Every track, lifetime and thread alike, holds a valid stack of slices.
     let trace = decode(&output)?;
@@ -953,10 +963,11 @@ fn a_span_that_the_writer_reenters_keeps_its_slice_until_its_own_exit() -> Resul
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
     let span = trace_span!("reentered_by_the_writer");
-    let entered = span.enter();
-    *span_slot.lock() = Some(span.clone());
-    tracing::info!(parent: None, marker = "written while the writer reenters");
-    drop(entered);
+    {
+        let _entered = span.enter();
+        *span_slot.lock() = Some(span.clone());
+        tracing::info!(parent: None, marker = "written while the writer reenters");
+    }
 
     let trace = decode(&output)?;
     let slices = replay_slices(&trace)?;

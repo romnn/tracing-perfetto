@@ -147,6 +147,8 @@ impl std::io::Write for MessageWriter {
         state.buf.extend_from_slice(fragment);
         if let Failure::Panic { finish } = &state.failure {
             let finish = finish.get().cloned();
+            // The finish takes the state lock, which `state` holds until here.
+            // ast-grep-ignore: no-explicit-drop
             drop(state);
             if let Some(finish) = finish {
                 // From inside the write, the finish returns `Ok` at once and leaves closing the
@@ -450,7 +452,6 @@ fn a_failed_counter_descriptor_write_leaves_no_sample_on_the_counter_track() -> 
     expect_finish_reports_the_failure(&finish)?;
 
     expect_readable_up_to_failure(&output)?;
-    drop(layer);
     Ok(())
 }
 
@@ -582,7 +583,6 @@ fn a_panicking_flush_is_reported_by_the_next_finish() -> Result<()> {
     let trace = idl::Trace::decode(buf.lock().as_slice()).or_fail()?;
     expect_readable(&trace)?;
     expect_eq!(trace.packet.iter().filter_map(track_event).count(), 1);
-    drop(dispatch);
     Ok(())
 }
 
@@ -614,19 +614,20 @@ fn a_panic_that_poisons_a_mutex_writer_is_reported_without_calling_it_again() ->
     // The dispatch therefore holds the subscriber through an `Arc`, whose last handle the test
     // drops once no other thread holds the dispatch.
     let subscriber = Arc::new(tracing_subscriber::registry().with(layer));
-    let dispatch = tracing::Dispatch::new(Arc::clone(&subscriber));
+    {
+        let dispatch = tracing::Dispatch::new(Arc::clone(&subscriber));
 
-    let panicked = tracing::dispatcher::with_default(&dispatch, || {
-        std::panic::catch_unwind(|| info!("panics"))
-    });
-    expect_injected_panic(panicked)?;
-    let recorded_after = tracing::dispatcher::with_default(&dispatch, || {
-        std::panic::catch_unwind(|| info!("after_the_panic"))
-    });
-    verify_that!(recorded_after, ok(anything()))?;
+        let panicked = tracing::dispatcher::with_default(&dispatch, || {
+            std::panic::catch_unwind(|| info!("panics"))
+        });
+        expect_injected_panic(panicked)?;
+        let recorded_after = tracing::dispatcher::with_default(&dispatch, || {
+            std::panic::catch_unwind(|| info!("after_the_panic"))
+        });
+        verify_that!(recorded_after, ok(anything()))?;
 
-    expect_finish_reports_the_panic(&finish)?;
-    drop(dispatch);
+        expect_finish_reports_the_panic(&finish)?;
+    }
     if !wait_until(RELEASE_BOUND, || Arc::strong_count(&subscriber) == 1) {
         return fail!("another thread kept the dispatch");
     }
@@ -669,6 +670,5 @@ fn a_panic_outside_the_writer_ends_unwound_spans_and_keeps_the_trace_open() -> R
         elements_are![some(anything()), some(anything())]
     );
     instant_marked(&trace, "after_the_panic")?;
-    drop(dispatch);
     Ok(())
 }

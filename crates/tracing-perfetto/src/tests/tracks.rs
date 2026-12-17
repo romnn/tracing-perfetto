@@ -243,13 +243,13 @@ fn event_with_a_filtered_out_explicit_parent_goes_to_its_nearest_recorded_ancest
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(filtering_out_one_span(layer));
 
-    let root = trace_span!("root");
-    let filtered_out = trace_span!(parent: &root, "filtered_out");
-    trace_span!("current").in_scope(|| {
-        tracing::info!(parent: &filtered_out, marker = "explicit parent");
-    });
-    drop(filtered_out);
-    drop(root);
+    {
+        let root = trace_span!("root");
+        let filtered_out = trace_span!(parent: &root, "filtered_out");
+        trace_span!("current").in_scope(|| {
+            tracing::info!(parent: &filtered_out, marker = "explicit parent");
+        });
+    }
 
     let trace = decode(&output)?;
     expect_eq!(
@@ -270,13 +270,13 @@ fn child_with_a_filtered_out_explicit_parent_nests_on_its_nearest_recorded_ances
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(filtering_out_one_span(layer));
 
-    let root = trace_span!("root");
-    let filtered_out = trace_span!(parent: &root, "filtered_out");
-    trace_span!("unrelated").in_scope(|| {
-        trace_span!(parent: &filtered_out, "child").in_scope(|| {});
-    });
-    drop(filtered_out);
-    drop(root);
+    {
+        let root = trace_span!("root");
+        let filtered_out = trace_span!(parent: &root, "filtered_out");
+        trace_span!("unrelated").in_scope(|| {
+            trace_span!(parent: &filtered_out, "child").in_scope(|| {});
+        });
+    }
 
     // The child nests on the root's track, directly below the root's slice.
     let trace = decode(&output)?;
@@ -299,30 +299,30 @@ fn event_in_a_filtered_out_span_entered_on_another_thread_goes_to_its_nearest_re
 -> Result<()> {
     let (layer, output) = annotated_layer();
     let dispatch = tracing::Dispatch::new(filtering_out_one_span(layer));
-    let (root, filtered_out) = tracing::dispatcher::with_default(&dispatch, || {
-        let root = trace_span!("root");
-        let filtered_out = trace_span!(parent: &root, "filtered_out");
-        (root, filtered_out)
-    });
+    {
+        let (_root, filtered_out) = tracing::dispatcher::with_default(&dispatch, || {
+            let root = trace_span!("root");
+            let filtered_out = trace_span!(parent: &root, "filtered_out");
+            (root, filtered_out)
+        });
 
-    // The worker enters only the filtered-out span, as when it polls a task instrumented with it.
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("worker".to_string())
-            .spawn_scoped(scope, || {
-                tracing::dispatcher::with_default(&dispatch, || {
-                    filtered_out.in_scope(|| {
-                        tracing::info!(marker = "on the worker");
-                        trace_span!("child").in_scope(|| {});
+        // The worker enters only the filtered-out span, as when it polls a task instrumented with it.
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("worker".to_string())
+                .spawn_scoped(scope, || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        filtered_out.in_scope(|| {
+                            tracing::info!(marker = "on the worker");
+                            trace_span!("child").in_scope(|| {});
+                        });
                     });
-                });
-            })
-            .or_fail()?
-            .join()
-            .or_fail()
-    })?;
-    drop(filtered_out);
-    drop(root);
+                })
+                .or_fail()?
+                .join()
+                .or_fail()
+        })?;
+    }
 
     // Both the event and the child created inside the filtered-out span are on the root's track.
     let trace = decode(&output)?;
@@ -348,24 +348,24 @@ fn event_in_a_task_instrumented_with_a_filtered_out_span_goes_to_its_nearest_rec
 -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(filtering_out_one_span(layer));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .or_fail()?;
+    {
+        let root = trace_span!("root");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .or_fail()?;
 
-    // The current-thread runtime polls the task only once `block_on` awaits it, after the root
-    // has exited.
-    let root = trace_span!("root");
-    runtime.block_on(async {
-        let task = root.in_scope(|| {
-            tokio::spawn(
-                async { tracing::info!(marker = "in the task") }
-                    .instrument(trace_span!("filtered_out")),
-            )
-        });
-        task.await.or_fail()
-    })?;
-    drop(runtime);
-    drop(root);
+        // The current-thread runtime polls the task only once `block_on` awaits it, after the
+        // root has exited.
+        runtime.block_on(async {
+            let task = root.in_scope(|| {
+                tokio::spawn(
+                    async { tracing::info!(marker = "in the task") }
+                        .instrument(trace_span!("filtered_out")),
+                )
+            });
+            task.await.or_fail()
+        })?;
+    }
 
     let trace = decode(&output)?;
     expect_eq!(
@@ -385,13 +385,13 @@ fn event_in_a_filtered_out_span_skips_an_unrelated_entered_span() -> Result<()> 
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(filtering_out_one_span(layer));
 
-    let root = trace_span!("root");
-    let filtered_out = trace_span!(parent: &root, "filtered_out");
-    trace_span!("unrelated").in_scope(|| {
-        filtered_out.in_scope(|| tracing::info!(marker = "in the filtered-out span"));
-    });
-    drop(filtered_out);
-    drop(root);
+    {
+        let root = trace_span!("root");
+        let filtered_out = trace_span!(parent: &root, "filtered_out");
+        trace_span!("unrelated").in_scope(|| {
+            filtered_out.in_scope(|| tracing::info!(marker = "in the filtered-out span"));
+        });
+    }
 
     let trace = decode(&output)?;
     expect_eq!(
@@ -416,14 +416,14 @@ fn verify_routing_by_the_entered_spans(
 ) -> Result<()> {
     let _guard = tracing::dispatcher::set_default(&subscriber.into());
 
-    let root = trace_span!("root");
-    let filtered_out = trace_span!(parent: &root, "filtered_out");
-    trace_span!("unrelated").in_scope(|| {
-        filtered_out.in_scope(|| tracing::info!(marker = "in the filtered-out span"));
-        tracing::info!(parent: &filtered_out, marker = "explicit parent");
-    });
-    drop(filtered_out);
-    drop(root);
+    {
+        let root = trace_span!("root");
+        let filtered_out = trace_span!(parent: &root, "filtered_out");
+        trace_span!("unrelated").in_scope(|| {
+            filtered_out.in_scope(|| tracing::info!(marker = "in the filtered-out span"));
+            tracing::info!(parent: &filtered_out, marker = "explicit parent");
+        });
+    }
 
     let trace = decode(output)?;
     let [thread_track] = thread_track_uuids(&trace)[..] else {
@@ -478,25 +478,25 @@ fn event_in_a_filtered_out_span_of_a_boxed_subscriber_goes_to_the_innermost_ente
 fn layer_moved_to_another_dispatcher_looks_spans_up_in_its_new_registry() -> Result<()> {
     let (layer, output) = annotated_layer();
 
-    // The first dispatcher registers the layer, which a reload handle then moves out of it.
-    let (reloadable, handle) = tracing_subscriber::reload::Layer::new(layer);
-    let first = tracing::Dispatch::new(tracing_subscriber::registry().with(reloadable));
-    let (replacement, _) = annotated_layer();
-    let mut moved = None;
-    handle
-        .modify(|layer| moved = Some(std::mem::replace(layer, replacement)))
-        .or_fail()?;
-    let layer = moved.or_fail()?;
+    {
+        // The first dispatcher registers the layer, which a reload handle then moves out of it.
+        let (reloadable, handle) = tracing_subscriber::reload::Layer::new(layer);
+        let _first = tracing::Dispatch::new(tracing_subscriber::registry().with(reloadable));
+        let (replacement, _) = annotated_layer();
+        let mut moved = None;
+        handle
+            .modify(|layer| moved = Some(std::mem::replace(layer, replacement)))
+            .or_fail()?;
+        let layer = moved.or_fail()?;
 
-    // The second dispatcher filters out a span whose recorded ancestor the event belongs to.
-    let second = tracing::Dispatch::new(filtering_out_one_span(layer));
-    tracing::dispatcher::with_default(&second, || {
-        let root = trace_span!("root");
-        let filtered_out = trace_span!(parent: &root, "filtered_out");
-        tracing::info!(parent: &filtered_out, marker = "explicit parent");
-    });
-    drop(second);
-    drop(first);
+        // The second dispatcher filters out a span whose recorded ancestor the event belongs to.
+        let second = tracing::Dispatch::new(filtering_out_one_span(layer));
+        tracing::dispatcher::with_default(&second, || {
+            let root = trace_span!("root");
+            let filtered_out = trace_span!(parent: &root, "filtered_out");
+            tracing::info!(parent: &filtered_out, marker = "explicit parent");
+        });
+    }
 
     let trace = decode(&output)?;
     expect_eq!(
@@ -589,21 +589,23 @@ fn begin_and_span_events_are_written_while_the_span_is_open() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let span = trace_span!("open");
-    let entered = span.enter();
-    tracing::info!(marker = "inside");
+    let open_trace = {
+        let span = trace_span!("open");
+        let _entered = span.enter();
+        tracing::info!(marker = "inside");
 
-    // Before the close, the begin and the event are written and the slice is still open.
-    let open_trace = decode(&output)?;
-    let open_slices = replay_lifetime_slices(&open_trace)?;
-    let open = slice_named(&open_slices, "open")?;
-    expect_eq!(open.end_timestamp, None);
-    let inside = instant_marked(&open_trace, "inside")?;
-    expect_eq!(inside.event.track_uuid, Some(open.track_uuid));
+        // Before the close, the begin and the event are written and the slice is still open.
+        let open_trace = decode(&output)?;
+        let open_slices = replay_lifetime_slices(&open_trace)?;
+        let open = slice_named(&open_slices, "open")?;
+        expect_eq!(open.end_timestamp, None);
+        let inside = instant_marked(&open_trace, "inside")?;
+        expect_eq!(inside.event.track_uuid, Some(open.track_uuid));
+        open_trace
+    };
 
-    // The exit adds only the entered slice's end, and the close only the lifetime slice's end.
-    drop(entered);
-    drop(span);
+    // The exit at the end of the block above adds only the entered slice's end, and the close
+    // only the lifetime slice's end.
     let closed_trace = decode(&output)?;
     let closed = slice_named(&replay_lifetime_slices(&closed_trace)?, "open")?.end_timestamp;
     expect_true!(closed.is_some());
@@ -622,11 +624,12 @@ fn begin_and_span_events_are_written_while_the_span_is_open() -> Result<()> {
 #[gtest]
 fn span_that_never_closes_keeps_its_begin() -> Result<()> {
     let (layer, output) = annotated_layer();
-    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+    {
+        let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    // A forgotten span is never closed.
-    std::mem::forget(trace_span!("leaked"));
-    drop(guard);
+        // A forgotten span is never closed.
+        std::mem::forget(trace_span!("leaked"));
+    }
 
     let trace = decode(&output)?;
     let slices = replay_lifetime_slices(&trace)?;
@@ -668,9 +671,10 @@ fn events_with_an_explicit_parent_go_to_the_parent_track() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let target = trace_span!("target");
-    trace_span!("current").in_scope(|| tracing::info!(parent: &target, marker = "explicit"));
-    drop(target);
+    {
+        let target = trace_span!("target");
+        trace_span!("current").in_scope(|| tracing::info!(parent: &target, marker = "explicit"));
+    }
 
     let trace = decode(&output)?;
     let slices = replay_lifetime_slices(&trace)?;
@@ -764,9 +768,10 @@ fn recorded_fields_are_annotations_on_the_end() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let span = trace_span!("recorded", initial = 1, late = field::Empty);
-    span.record("late", 2);
-    drop(span);
+    {
+        let span = trace_span!("recorded", initial = 1, late = field::Empty);
+        span.record("late", 2);
+    }
 
     let trace = decode(&output)?;
     let slices = replay_lifetime_slices(&trace)?;
@@ -795,9 +800,10 @@ fn recorded_fields_are_dropped_without_debug_annotations() -> Result<()> {
         tracing_subscriber::registry().with(PerfettoLayer::new(writer)),
     );
 
-    let span = trace_span!("recorded", late = field::Empty);
-    span.record("late", 2);
-    drop(span);
+    {
+        let span = trace_span!("recorded", late = field::Empty);
+        span.record("late", 2);
+    }
 
     let trace = decode(&output)?;
     let ends: Vec<_> = events_of_type(&trace, track_event::Type::SliceEnd).collect();
@@ -820,13 +826,14 @@ fn late_track_name_does_not_move_the_span() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let span = trace_span!("early", { "perfetto.track_name" } = field::Empty);
-    span.in_scope(|| {
-        tracing::Span::current().record("perfetto.track_name", "late");
-        trace_span!("child").in_scope(|| {});
-        tracing::info!(marker = "after the record");
-    });
-    drop(span);
+    {
+        let span = trace_span!("early", { "perfetto.track_name" } = field::Empty);
+        span.in_scope(|| {
+            tracing::Span::current().record("perfetto.track_name", "late");
+            trace_span!("child").in_scope(|| {});
+            tracing::info!(marker = "after the record");
+        });
+    }
 
     let trace = decode(&output)?;
     let slices = replay_lifetime_slices(&trace)?;
@@ -870,11 +877,15 @@ fn each_track_is_described_once_with_its_first_use() -> Result<()> {
             tracing::info!("unscoped");
             tracing::info!("unscoped again");
             trace_span!("root").in_scope(|| {
-                let first = trace_span!("first");
-                let second = trace_span!("second");
-                second.in_scope(|| tracing::info!("in the sub-track"));
-                drop(first);
-                drop(second);
+                {
+                    let first = trace_span!("first");
+                    let second = trace_span!("second");
+                    second.in_scope(|| tracing::info!("in the sub-track"));
+                    // The first span closes before the second, which overlaps it, and no scope
+                    // closes them in that order.
+                    // ast-grep-ignore: no-explicit-drop
+                    drop(first);
+                }
                 trace_span!("named", { "perfetto.track_name" } = "jobs").in_scope(|| {});
             });
             tracing::info!("unscoped last");
@@ -955,16 +966,17 @@ fn disabled_span_lifetimes_write_no_slices() -> Result<()> {
         .with_thread_slices(false);
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let root = trace_span!(
-        "root",
-        { "perfetto.track_name" } = "jobs",
-        late = field::Empty
-    );
-    root.in_scope(|| {
-        trace_span!("child").in_scope(|| tracing::info!(marker = "inside"));
-    });
-    root.record("late", 1);
-    drop(root);
+    {
+        let root = trace_span!(
+            "root",
+            { "perfetto.track_name" } = "jobs",
+            late = field::Empty
+        );
+        root.in_scope(|| {
+            trace_span!("child").in_scope(|| tracing::info!(marker = "inside"));
+        });
+        root.record("late", 1);
+    }
 
     let trace = decode(&output)?;
     let slice_events = trace
@@ -992,62 +1004,63 @@ fn concurrent_tasks_with_one_track_name_keep_every_track_nested() -> Result<()> 
     const TASKS: usize = 32;
     let (layer, output) = annotated_layer();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .build()
-        .or_fail()?;
+    {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .build()
+            .or_fail()?;
 
-    // Each task runs a sequential child, then two children that wait for each other, then
-    // waits until every task is open.
-    let all_open = Arc::new(tokio::sync::Barrier::new(TASKS));
-    let job = |all_open: Arc<tokio::sync::Barrier>| async move {
-        async {
-            tracing::Span::current().record("closes", "step");
-        }
-        .instrument(trace_span!("step", closes = field::Empty))
-        .await;
-
-        let both_open = Arc::new(tokio::sync::Barrier::new(2));
-        let side = |span: tracing::Span, name: &'static str| {
-            let both_open = Arc::clone(&both_open);
-            async move {
-                both_open.wait().await;
-                tracing::info!("inside a concurrent child");
-                tracing::Span::current().record("closes", name);
+        // Each task runs a sequential child, then two children that wait for each other, then
+        // waits until every task is open.
+        let all_open = Arc::new(tokio::sync::Barrier::new(TASKS));
+        let job = |all_open: Arc<tokio::sync::Barrier>| async move {
+            async {
+                tracing::Span::current().record("closes", "step");
             }
-            .instrument(span)
+            .instrument(trace_span!("step", closes = field::Empty))
+            .await;
+
+            let both_open = Arc::new(tokio::sync::Barrier::new(2));
+            let side = |span: tracing::Span, name: &'static str| {
+                let both_open = Arc::clone(&both_open);
+                async move {
+                    both_open.wait().await;
+                    tracing::info!("inside a concurrent child");
+                    tracing::Span::current().record("closes", name);
+                }
+                .instrument(span)
+            };
+            // Both children are created before either runs, so the second overlaps the first.
+            let left = side(trace_span!("left", closes = field::Empty), "left");
+            let right = side(trace_span!("right", closes = field::Empty), "right");
+            tokio::join!(left, right);
+
+            all_open.wait().await;
+            tracing::Span::current().record("closes", "job");
         };
-        // Both children are created before either runs, so the second overlaps the first.
-        let left = side(trace_span!("left", closes = field::Empty), "left");
-        let right = side(trace_span!("right", closes = field::Empty), "right");
-        tokio::join!(left, right);
-
-        all_open.wait().await;
-        tracing::Span::current().record("closes", "job");
-    };
-    tracing::dispatcher::with_default(&dispatch, || {
-        runtime.block_on(async {
-            let tasks: Vec<_> = (0..TASKS)
-                .map(|_| {
-                    let span = trace_span!(
-                        "job",
-                        { "perfetto.track_name" } = "jobs",
-                        closes = field::Empty
-                    );
-                    tokio::spawn(
-                        job(Arc::clone(&all_open))
-                            .instrument(span)
-                            .with_subscriber(dispatch.clone()),
-                    )
-                })
-                .collect();
-            for task in tasks {
-                task.await.or_fail()?;
-            }
-            Result::<()>::Ok(())
-        })
-    })?;
-    drop(runtime);
+        tracing::dispatcher::with_default(&dispatch, || {
+            runtime.block_on(async {
+                let tasks: Vec<_> = (0..TASKS)
+                    .map(|_| {
+                        let span = trace_span!(
+                            "job",
+                            { "perfetto.track_name" } = "jobs",
+                            closes = field::Empty
+                        );
+                        tokio::spawn(
+                            job(Arc::clone(&all_open))
+                                .instrument(span)
+                                .with_subscriber(dispatch.clone()),
+                        )
+                    })
+                    .collect();
+                for task in tasks {
+                    task.await.or_fail()?;
+                }
+                Result::<()>::Ok(())
+            })
+        })?;
+    }
 
     // Every end closes the innermost open slice of its own name on its own track.
     let trace = decode(&output)?;

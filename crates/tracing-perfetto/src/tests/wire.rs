@@ -68,21 +68,24 @@ fn sequence_id(packet: &idl::TracePacket) -> Option<u32> {
     Some(id)
 }
 
-/// The builtin clocks that the clock snapshot pairs with the sequence clock, in snapshot order.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const SNAPSHOT_BUILTIN_CLOCKS: [idl::BuiltinClock; 2] =
-    [idl::BuiltinClock::Boottime, idl::BuiltinClock::Realtime];
-/// The builtin clocks that the clock snapshot pairs with the sequence clock, in snapshot order.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const SNAPSHOT_BUILTIN_CLOCKS: [idl::BuiltinClock; 1] = [idl::BuiltinClock::Realtime];
-
-/// The trace clock that the clock snapshot declares: boot time, which a system trace recorded
-/// on Linux or Android uses too.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const EXPECTED_TRACE_CLOCK: idl::BuiltinClock = idl::BuiltinClock::Boottime;
-/// The trace clock that the clock snapshot declares: the wall clock.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const EXPECTED_TRACE_CLOCK: idl::BuiltinClock = idl::BuiltinClock::Realtime;
+cfg_select! {
+    any(target_os = "linux", target_os = "android") => {
+        /// The builtin clocks that the clock snapshot pairs with the sequence clock, in snapshot
+        /// order.
+        const SNAPSHOT_BUILTIN_CLOCKS: [idl::BuiltinClock; 2] =
+            [idl::BuiltinClock::Boottime, idl::BuiltinClock::Realtime];
+        /// The trace clock that the clock snapshot declares: boot time, which a system trace
+        /// recorded on Linux or Android uses too.
+        const EXPECTED_TRACE_CLOCK: idl::BuiltinClock = idl::BuiltinClock::Boottime;
+    }
+    _ => {
+        /// The builtin clocks that the clock snapshot pairs with the sequence clock, in snapshot
+        /// order.
+        const SNAPSHOT_BUILTIN_CLOCKS: [idl::BuiltinClock; 1] = [idl::BuiltinClock::Realtime];
+        /// The trace clock that the clock snapshot declares: the wall clock.
+        const EXPECTED_TRACE_CLOCK: idl::BuiltinClock = idl::BuiltinClock::Realtime;
+    }
+}
 
 /// Returns the snapshot clock ID of a builtin clock.
 fn builtin_clock_id(clock: idl::BuiltinClock) -> Option<u32> {
@@ -421,7 +424,7 @@ fn same_named_threads_without_a_kernel_thread_id_get_tracks_that_never_merge() -
         .collect();
     let [first, second] = descriptors[..] else {
         return Err(format!(
-            "expected two tracks named \"worker\", got {descriptors:?}"
+            r#"expected two tracks named "worker", got {descriptors:?}"#
         ))
         .or_fail();
     };

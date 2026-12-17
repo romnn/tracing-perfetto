@@ -174,9 +174,8 @@ impl StoppingSampler {
 fn spawn_thread(thread: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
     #[cfg(test)]
     if FAILING_SPAWNS.with(std::cell::Cell::get) {
-        // The standard library drops the thread's closure on the calling thread, too, when the
-        // system refuses a thread.
-        drop(thread);
+        // `thread` is dropped on the calling thread as this returns, as the standard library does
+        // when the system refuses a thread.
         return Err(std::io::Error::other("injected sampler spawn failure"));
     }
     std::thread::Builder::new()

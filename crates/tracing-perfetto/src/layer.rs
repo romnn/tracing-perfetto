@@ -189,19 +189,20 @@ impl<W: PerfettoWriter + Send + Sync + 'static> PerfettoLayer<W> {
         interval: Duration,
         source: Box<dyn ProcessMemorySource>,
     ) -> Self {
-        let source: Arc<dyn ProcessMemorySource> = Arc::from(source);
-        self.lifecycle.replace_sampler(|| {
-            ProcessMemorySampler::spawn(ProcessMemorySamplerConfig {
-                sink: Arc::clone(&self.sink),
-                counter_track: Arc::clone(&self.process_memory_rss_track),
-                interval,
-                source: Arc::clone(&source),
-            })
-        });
         // The source's `Drop` may finish the trace, which takes the lifecycle's locks, so a source
         // that no sampler took, such as one whose thread could not be spawned under those locks,
-        // is dropped only here.
-        drop(source);
+        // is dropped only at the end of this block, after `replace_sampler` released them.
+        {
+            let source: Arc<dyn ProcessMemorySource> = Arc::from(source);
+            self.lifecycle.replace_sampler(|| {
+                ProcessMemorySampler::spawn(ProcessMemorySamplerConfig {
+                    sink: Arc::clone(&self.sink),
+                    counter_track: Arc::clone(&self.process_memory_rss_track),
+                    interval,
+                    source: Arc::clone(&source),
+                })
+            });
+        }
         self
     }
 }

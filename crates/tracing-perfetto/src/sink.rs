@@ -363,10 +363,10 @@ pub(crate) trait CloseSink: Send + Sync {
 
 impl<W: PerfettoWriter + Send + Sync> CloseSink for TraceSink<W> {
     fn close(&self) {
-        #[cfg(test)]
-        let state = lock_counting_contention(&self.gate.state, &self.gate.close_contentions);
-        #[cfg(not(test))]
-        let state = self.gate.state.lock();
+        let state = cfg_select! {
+            test => lock_counting_contention(&self.gate.state, &self.gate.close_contentions),
+            _ => self.gate.state.lock(),
+        };
         let mut calling_writer = CallingWriter::enter(&self.gate, state);
         self.close_locked(&mut calling_writer.state);
         calling_writer.returned();

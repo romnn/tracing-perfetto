@@ -110,12 +110,11 @@ fn a_sampler_installed_after_finish_never_starts() -> Result<()> {
         reads: Arc::clone(&reads),
         dropped: Arc::clone(&dropped),
     };
-    let layer = layer.with_process_memory_source(MIN_SAMPLING_INTERVAL, Box::new(source));
+    let _layer = layer.with_process_memory_source(MIN_SAMPLING_INTERVAL, Box::new(source));
 
     // The source was dropped without a single read, so no sampler thread holds it.
     expect_that!(dropped.load(Ordering::Acquire), eq(true));
     expect_eq!(reads.load(Ordering::Relaxed), 0);
-    drop(layer);
     // The finished trace holds neither the counter track nor a sample.
     let trace = decode(&output)?;
     expect_that!(rss_track_descriptors(&trace), is_empty());
@@ -147,7 +146,6 @@ fn a_replacement_sampler_describes_the_counter_track_once() -> Result<()> {
         second_reads.recv_timeout(BOUND).or_fail()?;
     }
     layer.finish_handle().finish().or_fail()?;
-    drop(layer);
 
     let trace = decode(&output)?;
     let descriptors = rss_track_descriptors(&trace);
@@ -243,6 +241,7 @@ fn a_replacement_sampler_starts_after_the_replaced_one_stopped() -> Result<()> {
     if paused.recv_timeout(BOUND).is_err() {
         // A sampler that pauses later waits for the release, which dropping the layer, which
         // joins that sampler, would otherwise wait for.
+        // ast-grep-ignore: no-explicit-drop
         drop(release);
         return fail!("the sampler never paused");
     }
@@ -275,7 +274,6 @@ fn a_replacement_sampler_starts_after_the_replaced_one_stopped() -> Result<()> {
         std::mem::forget(layer);
         return fail!("the replacement never sampled");
     }
-    drop(layer);
     // The replacement first sampled only after the replaced sampler had stopped.
     verify_that!(replaced_dropped_at_first_read.get(), some(eq(&true)))
 }
@@ -363,7 +361,6 @@ fn a_finish_that_receives_a_sampler_panic_returns() -> Result<()> {
         std::mem::forget(layer);
         return fail!("the panic's payload was never dropped");
     };
-    drop(layer);
 
     // Both finishes found every write succeeded.
     expect_that!(test_finish, ok(anything()));
@@ -394,7 +391,6 @@ fn a_replacement_that_receives_a_sampler_panic_returns() -> Result<()> {
         std::mem::forget(layer);
         return fail!("the panic's payload was never dropped");
     };
-    drop(layer);
 
     // The payload's finish ended the trace before the replacement returned.
     expect_that!(payload_finish, ok(anything()));
@@ -447,20 +443,20 @@ fn a_sampler_that_cannot_be_spawned_drops_its_source_after_the_locks() -> Result
 
     let (installed_layer, installed_layers) = mpsc::channel();
     std::thread::spawn(move || {
-        let failing_spawns = FailingSpawns::begin();
-        let layer = layer.with_process_memory_source(MIN_SAMPLING_INTERVAL, Box::new(source));
-        drop(failing_spawns);
+        let layer = {
+            let _failing_spawns = FailingSpawns::begin();
+            layer.with_process_memory_source(MIN_SAMPLING_INTERVAL, Box::new(source))
+        };
         // The receiver is gone only after the test stopped waiting.
         installed_layer.send(layer).ok();
     });
-    let Ok(layer) = installed_layers.recv_timeout(BOUND) else {
+    let Ok(_layer) = installed_layers.recv_timeout(BOUND) else {
         return fail!("the installation deadlocked when it dropped the source");
     };
     // The source was dropped, and finished the trace, before the installation returned.
     let Ok(source_finish) = source_finishes.try_recv() else {
         return fail!("the installation returned before it dropped the source");
     };
-    drop(layer);
 
     expect_that!(source_finish, ok(anything()));
     // Nothing was sampled.

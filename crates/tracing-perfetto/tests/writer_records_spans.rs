@@ -143,18 +143,17 @@ fn spans_that_the_writer_creates_are_left_out_of_the_trace() -> Result<()> {
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))
         .or_fail()?;
 
-    let parent = tracing::info_span!("parent");
-    *writer.armed_parent.lock() = Some(parent.clone());
-    tracing::info!(name: "trigger", "its write creates the spans");
-    let kept = std::mem::take(&mut *writer.kept.lock());
-    let [root, child] = <[tracing::Span; 2]>::try_from(kept)
-        .map_err(|kept| format!("the writer created {} spans", kept.len()))
-        .or_fail()?;
-    tracing::info!(name: "under_the_root", parent: &root, "recorded by the test");
-    tracing::info!(name: "under_the_child", parent: &child, "recorded by the test");
-    drop(child);
-    drop(root);
-    drop(parent);
+    {
+        let parent = tracing::info_span!("parent");
+        *writer.armed_parent.lock() = Some(parent.clone());
+        tracing::info!(name: "trigger", "its write creates the spans");
+        let kept = std::mem::take(&mut *writer.kept.lock());
+        let [root, child] = <[tracing::Span; 2]>::try_from(kept)
+            .map_err(|kept| format!("the writer created {} spans", kept.len()))
+            .or_fail()?;
+        tracing::info!(name: "under_the_root", parent: &root, "recorded by the test");
+        tracing::info!(name: "under_the_child", parent: &child, "recorded by the test");
+    }
 
     verify_that!(finish.finish(), ok(anything()))?;
     let trace = Trace::decode(output.buf.lock().as_slice()).or_fail()?;

@@ -49,10 +49,10 @@ impl EventCounterTracks {
         if samples.is_empty() {
             return;
         }
-        #[cfg(test)]
-        let mut tracks = crate::sink::lock_counting_contention(&self.tracks, &self.contentions);
-        #[cfg(not(test))]
-        let mut tracks = self.tracks.lock();
+        let mut tracks = cfg_select! {
+            test => crate::sink::lock_counting_contention(&self.tracks, &self.contentions),
+            _ => self.tracks.lock(),
+        };
 
         let sequence = sink.sequence();
         let mut trace_packets = Vec::with_capacity(2 * samples.len());

@@ -45,9 +45,10 @@ fn recording_from_inside_a_recorded_value_completes() -> Result<()> {
     let (completed, completed_receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let _default = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
-        let span = trace_span!("reentrant", a = field::Empty, b = field::Empty);
-        span.record("a", field::debug(RecordsWhileFormatted(span.clone())));
-        drop(span);
+        {
+            let span = trace_span!("reentrant", a = field::Empty, b = field::Empty);
+            span.record("a", field::debug(RecordsWhileFormatted(span.clone())));
+        }
         completed.send(()).ok();
     });
 
@@ -80,22 +81,24 @@ fn panicking_recorded_value_leaves_spans_recordable() -> Result<()> {
     let (layer, output) = annotated_layer();
     let _default = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
-    let panicking = trace_span!("panicking", a = field::Empty, b = field::Empty);
-    let concurrent = trace_span!("concurrent", c = field::Empty);
-    let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
-        panicking.record("a", field::debug(PanicsWhenFormatted));
-    }));
-    verify_that!(unwound, err(anything()))?;
+    {
+        let panicking = trace_span!("panicking", a = field::Empty, b = field::Empty);
+        let concurrent = trace_span!("concurrent", c = field::Empty);
+        let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
+            panicking.record("a", field::debug(PanicsWhenFormatted));
+        }));
+        verify_that!(unwound, err(anything()))?;
 
-    // Record into the span whose formatting panicked, into a span that was open at the time, and
-    // into a span created after the first one closed.
-    panicking.record("b", "after the panic");
-    drop(panicking);
-    concurrent.record("c", "after the panic");
-    drop(concurrent);
-    let later = trace_span!("later", d = field::Empty);
-    later.record("d", "after the panic");
-    drop(later);
+        // Record into the span whose formatting panicked, into a span that was open at the time,
+        // and into a span created after the first one closed.
+        panicking.record("b", "after the panic");
+        // The first span closes while the one created after it stays open, which no scope
+        // expresses.
+        // ast-grep-ignore: no-explicit-drop
+        drop(panicking);
+        concurrent.record("c", "after the panic");
+    }
+    trace_span!("later", d = field::Empty).record("d", "after the panic");
 
     // Every field recorded after the panic reaches the end of its span's lifetime slice, and the
     // field whose formatting panicked is left out.

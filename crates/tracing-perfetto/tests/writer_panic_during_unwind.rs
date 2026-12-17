@@ -88,9 +88,9 @@ fn a_flush_that_panics_while_a_panic_drops_the_layer_does_not_abort() -> Result<
     // The dispatch therefore holds the subscriber through an `Arc`, whose last handle the unwind
     // drops once no other thread holds the dispatch.
     let subscriber = Arc::new(tracing_subscriber::registry().with(PerfettoLayer::new(writer)));
-    let dispatch = tracing::Dispatch::new(Arc::clone(&subscriber));
-    tracing::dispatcher::with_default(&dispatch, || tracing::info!("before_the_panic"));
-    drop(dispatch);
+    tracing::dispatcher::with_default(&tracing::Dispatch::new(Arc::clone(&subscriber)), || {
+        tracing::info!("before_the_panic");
+    });
     let deadline = Instant::now() + RELEASE_BOUND;
     while Arc::strong_count(&subscriber) > 1 {
         if Instant::now() >= deadline {
@@ -138,7 +138,5 @@ fn a_span_end_whose_write_panics_while_a_panic_unwinds_does_not_abort() -> Resul
     )?;
     // The span's lifetime slice and its entered slice began before the writer panicked.
     let names = decode_track_event_names(&output.buf.lock()).or_fail()?;
-    verify_that!(names, elements_are![eq("unwound"), eq("unwound")])?;
-    drop(dispatch);
-    Ok(())
+    verify_that!(names, elements_are![eq("unwound"), eq("unwound")])
 }

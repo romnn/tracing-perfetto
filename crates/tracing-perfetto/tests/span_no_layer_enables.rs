@@ -137,30 +137,31 @@ fn child_in_a_task_instrumented_with_a_span_no_layer_enables_is_a_root() -> Resu
     let (subscriber, output) = filtering_out_one_span();
     let dispatch = tracing::Dispatch::new(subscriber);
 
-    // The filtered-out span is created inside the root, under the dispatcher that rejects it.
-    let (root, task_span) = tracing::dispatcher::with_default(&dispatch, || {
-        let root = trace_span!("root");
-        let task_span = root.in_scope(|| trace_span!("filtered_out"));
-        (root, task_span)
-    });
-    expect_true!(task_span.is_disabled());
+    {
+        // The filtered-out span is created inside the root, under the dispatcher that rejects it.
+        let (_root, task_span) = tracing::dispatcher::with_default(&dispatch, || {
+            let root = trace_span!("root");
+            let task_span = root.in_scope(|| trace_span!("filtered_out"));
+            (root, task_span)
+        });
+        expect_true!(task_span.is_disabled());
 
-    // The worker polls a task instrumented with the filtered-out span.
-    let task = async { trace_span!("child").in_scope(|| {}) }.instrument(task_span);
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tracing::dispatcher::with_default(&dispatch, || {
-                    let mut task = std::pin::pin!(task);
-                    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-                    task.as_mut().poll(&mut context).is_ready()
+        // The worker polls a task instrumented with the filtered-out span.
+        let task = async { trace_span!("child").in_scope(|| {}) }.instrument(task_span);
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        let mut task = std::pin::pin!(task);
+                        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                        task.as_mut().poll(&mut context).is_ready()
+                    })
                 })
-            })
-            .join()
-    })
-    .or_fail()
-    .and_then(|ready| verify_true!(ready))?;
-    drop(root);
+                .join()
+        })
+        .or_fail()
+        .and_then(|ready| verify_true!(ready))?;
+    }
 
     verify_child_is_a_root(&output)
 }
@@ -175,11 +176,12 @@ fn child_of_a_span_no_layer_enables_is_a_root() -> Result<()> {
     let (subscriber, output) = filtering_out_one_span();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let root = trace_span!("root");
-    let filtered_out = trace_span!(parent: &root, "filtered_out");
-    expect_true!(filtered_out.is_disabled());
-    trace_span!(parent: &filtered_out, "child").in_scope(|| {});
-    drop(root);
+    {
+        let root = trace_span!("root");
+        let filtered_out = trace_span!(parent: &root, "filtered_out");
+        expect_true!(filtered_out.is_disabled());
+        trace_span!(parent: &filtered_out, "child").in_scope(|| {});
+    }
 
     verify_child_is_a_root(&output)
 }
