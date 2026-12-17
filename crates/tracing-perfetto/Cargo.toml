@@ -17,7 +17,10 @@ workspace = true
 [dependencies]
 bytes = "1.11"
 memory-stats = "1.2"
-parking_lot = "0.13.0"
+# 0.13 dropped the eventual fairness of `Mutex`, so busy writers could keep a finish waiting for
+# the sink's state lock for as long as they write; hold 0.12 until the finish no longer depends
+# on it.
+parking_lot = ">=0.12.5, <0.13"
 prost = "0.14"
 rand = "0.10"
 thiserror = "2"
@@ -30,7 +33,7 @@ rustix = { version = "1.1", features = ["time"] }
 
 [dev-dependencies]
 googletest = "0.14"
-tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.53", features = ["full"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
