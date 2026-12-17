@@ -9,6 +9,7 @@ typos = "latest"
 actionlint = "latest"
 "github:romnn/cooldown" = { version = "latest", minimum_release_age = "0" }
 "github:romnn/bumpversion" = { version = "latest", matching = "bumpversion", minimum_release_age = "0" }
+ast-grep = "latest"
 
 # Cargo plugins
 "aqua:nextest-rs/nextest/cargo-nextest" = "latest"
@@ -22,3 +23,10 @@ zig = "latest"
 
 # Compiles `protos/` into the committed bindings for `task protos`.
 protoc = "33.5"
+
+[tools."github:romnn/ast-grep-rules"]
+version = "latest"
+minimum_release_age = "0"
+# Copies the named packs into .ast-grep/shared on every `mise install` and `mise upgrade`.
+postinstall.when = "always"
+postinstall.run = 'sh "$MISE_TOOL_INSTALL_PATH/install" rust'
