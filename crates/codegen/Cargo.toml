@@ -1,0 +1,16 @@
+[package]
+name = "codegen"
+description = "Regenerates the committed Perfetto protobuf bindings of tracing-perfetto"
+publish = false
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prost-build = "0.14"
