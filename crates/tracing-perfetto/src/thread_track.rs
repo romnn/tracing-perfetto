@@ -90,47 +90,24 @@ fn trace_thread_id(kernel_thread_id: Option<u64>) -> Option<i32> {
     kernel_thread_id.and_then(|id| i32::try_from(id).ok())
 }
 
-/// Reads the calling thread's ID from the `<pid>/task/<tid>` target of `/proc/thread-self`.
-///
-/// The `thread-id` crate returns the `pthread_t` address on Linux rather than the kernel
-/// thread ID, and the `gettid` syscall needs unsafe code, so the ID is unknown without procfs.
-/// A procfs from another PID namespace names other IDs, so a link whose PID is not this
-/// process's is rejected.
-#[cfg(target_os = "linux")]
+/// Returns the kernel's ID for the calling thread, or `None` on a platform where it has no known
+/// source.
 fn kernel_thread_id() -> Option<u64> {
-    let target = std::fs::read_link("/proc/thread-self").ok()?;
-    let mut components = target.to_str()?.split('/');
-    let pid = components.next()?.parse::<u32>().ok()?;
-    let task = components.next()?;
-    let tid = components.next()?.parse().ok()?;
-    let complete = components.next().is_none();
-    (pid == std::process::id() && task == "task" && complete).then_some(tid)
-}
-
-/// Returns [`thread_id::get`], which is the kernel thread ID on these platforms.
-///
-/// `thread_id::get` reads `pthread_threadid_np` on macOS, iOS, tvOS and watchOS, and
-/// `GetCurrentThreadId` on Windows; on any other Apple platform it returns the `pthread_t` address.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "windows"
-))]
-fn kernel_thread_id() -> Option<u64> {
-    u64::try_from(thread_id::get()).ok()
-}
-
-/// Returns `None`, since the kernel thread ID has no known source on this platform.
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "windows"
-)))]
-fn kernel_thread_id() -> Option<u64> {
-    None
+    cfg_select! {
+        // `thread_id::get` returns the `pthread_t` address here.
+        any(target_os = "linux", target_os = "android") => {
+            u64::try_from(rustix::thread::gettid().as_raw_nonzero().get()).ok()
+        }
+        // `thread_id::get` reads `pthread_threadid_np` on Apple platforms and `GetCurrentThreadId`
+        // on Windows.
+        // On any other Apple platform it returns the `pthread_t` address.
+        any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "windows"
+        ) => u64::try_from(thread_id::get()).ok(),
+        _ => None,
+    }
 }
