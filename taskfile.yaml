@@ -1,10 +1,6 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: "3"
 
-vars:
-  # The Perfetto release whose trace proto `task protos:update` fetches.
-  PERFETTO_VERSION: v53.0
-
 tasks:
   default:
     cmds:
@@ -110,17 +106,6 @@ tasks:
     cmds:
       - cargo run -p codegen
       - cargo fmt --all
-
-  protos:update:
-    desc: "fetch the trace proto of PERFETTO_VERSION and regenerate the bindings"
-    cmds:
-      - >-
-        curl -fsSL -o protos/perfetto_trace.proto
-        https://raw.githubusercontent.com/google/perfetto/{{.PERFETTO_VERSION}}/protos/perfetto/trace/perfetto_trace.proto
-      - >-
-        curl -fsSL -o protos/LICENSE
-        https://raw.githubusercontent.com/google/perfetto/{{.PERFETTO_VERSION}}/LICENSE
-      - task: protos
 
   cooldown:check:
     desc: "fail if any resolved dependency is younger than the cooldown"

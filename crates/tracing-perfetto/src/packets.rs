@@ -79,7 +79,6 @@ pub(crate) fn process_descriptor_packet(process_track_uuid: u64) -> idl::TracePa
     let process = idl::ProcessDescriptor {
         pid: Some(i32::try_from(std::process::id()).unwrap_or(i32::MAX)),
         process_name: process_name(),
-        ..Default::default()
     };
     track_descriptor_packet(idl::TrackDescriptor {
         uuid: Some(process_track_uuid),
@@ -161,7 +160,6 @@ impl UnplacedEvent {
                 idl::track_event::SourceLocationField::SourceLocation(idl::SourceLocation {
                     file_name: Some(file.to_owned()),
                     line_number: Some(line),
-                    ..Default::default()
                 })
             }),
             correlation_id_field: correlation_id

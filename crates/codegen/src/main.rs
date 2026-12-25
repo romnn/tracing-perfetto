@@ -3,7 +3,7 @@
 //!
 //! The bindings are committed so that building `tracing-perfetto` needs neither `protoc` nor a
 //! build script.
-//! Run `task protos` after updating `protos/perfetto_trace.proto` or bumping `prost`.
+//! Run `task protos` after changing `protos/perfetto_trace.proto` or bumping `prost`.
 
 use std::path::Path;
 
