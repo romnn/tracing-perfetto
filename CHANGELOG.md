@@ -19,3 +19,7 @@
   once, where each span made six `getpid` system calls.
 - **The crate compiles in seconds and records spans with less memory.** Its bindings hold only the
   Perfetto messages and fields that it writes, instead of the whole trace schema.
+- **An event of a span no longer shows inside the span's child.** While a child is open on the span's
+  track, the event goes on the track of the thread that records it.
+- **Overlapping children of same-named spans share one merged track.** The Perfetto UI showed one row for
+  each such child, because their tracks had different parents.

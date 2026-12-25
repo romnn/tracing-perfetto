@@ -95,11 +95,45 @@ impl SpanState {
     }
 }
 
+/// A track of lifetime slices, created for the first span on it.
+#[derive(Clone)]
+pub(crate) struct SpanTrack {
+    /// The track's own UUID, which is never reused, so concurrent spans of one name never share a
+    /// track.
+    pub(crate) uuid: u64,
+    parent_uuid: u64,
+    name: Cow<'static, str>,
+}
+
+impl SpanTrack {
+    fn descriptor(&self) -> idl::TrackDescriptor {
+        idl::TrackDescriptor {
+            uuid: Some(self.uuid),
+            parent_uuid: Some(self.parent_uuid),
+            static_or_dynamic_name: Some(packets::track_name(&self.name)),
+            ..Default::default()
+        }
+    }
+
+    /// Returns the descriptor of the track that this track's sub-tracks lie below.
+    ///
+    /// Perfetto shows sibling tracks of one name as one track, but only siblings, so the sub-tracks
+    /// of all tracks that it merges need one parent.
+    /// That parent holds no slices, and is merged with those tracks, as it has their name and
+    /// parent.
+    fn sub_track_parent(&self) -> idl::TrackDescriptor {
+        idl::TrackDescriptor {
+            uuid: Some(packets::merged_track_uuid(self.parent_uuid, &self.name)),
+            ..self.descriptor()
+        }
+    }
+}
+
 /// The lifetime slice of a span that a [`PerfettoLayer`](crate::PerfettoLayer) has begun and not
 /// yet ended.
 pub(crate) struct LifetimeSlice {
     /// The track that holds the span's slice.
-    pub(crate) track_uuid: u64,
+    pub(crate) track: SpanTrack,
     /// Whether the slice of one of the span's open children nests on the span's track.
     ///
     /// A new child nests on the track only while it is free, so the span's slice is then the
@@ -112,6 +146,15 @@ pub(crate) struct LifetimeSlice {
 }
 
 impl LifetimeSlice {
+    /// Returns a slice on `track` that occupies no other span's track.
+    fn on_track(track: SpanTrack) -> Self {
+        Self {
+            track,
+            track_occupied: false,
+            occupies: None,
+        }
+    }
+
     /// Frees the track that this slice occupies, once its end is written.
     ///
     /// Freeing the track only after the end lets a sibling that nests there next begin after
@@ -143,28 +186,39 @@ impl LifetimeSlice {
 pub(crate) struct SpanPlacement {
     /// The slice, on the track it was placed on.
     pub(crate) lifetime: LifetimeSlice,
-    /// The descriptor of a track created for this span, written with the slice's begin.
-    pub(crate) new_track: Option<idl::TrackDescriptor>,
+    /// The descriptors to write before the slice's begin: the track created for this span, if any,
+    /// after the parent that it shares with other sub-tracks.
+    pub(crate) descriptors: Vec<idl::TrackDescriptor>,
 }
 
 impl SpanPlacement {
-    /// Places the slice on a new track of `sequence` below `parent_uuid`.
-    ///
-    /// The track's UUID is never reused, so concurrent spans of one name never share a track.
-    fn new_track(sequence: &TraceSequence, parent_uuid: u64, name: &str) -> Self {
-        let track_uuid = sequence.unique_uuid();
+    /// Places the slice on a new track of `sequence` below the process track.
+    fn root(sequence: &TraceSequence, name: Cow<'static, str>) -> Self {
+        let track = SpanTrack {
+            uuid: sequence.unique_uuid(),
+            parent_uuid: sequence.process_track_uuid(),
+            name,
+        };
         Self {
-            lifetime: LifetimeSlice {
-                track_uuid,
-                track_occupied: false,
-                occupies: None,
-            },
-            new_track: Some(idl::TrackDescriptor {
-                uuid: Some(track_uuid),
-                parent_uuid: Some(parent_uuid),
-                static_or_dynamic_name: Some(packets::track_name(name)),
-                ..Default::default()
-            }),
+            descriptors: vec![track.descriptor()],
+            lifetime: LifetimeSlice::on_track(track),
+        }
+    }
+
+    /// Places the slice on a new sub-track of `parent`.
+    ///
+    /// The shared parent is described with every sub-track, because no state tells whether another
+    /// thread's description of it is written yet.
+    fn below(sequence: &TraceSequence, parent: &SpanTrack, name: &'static str) -> Self {
+        let shared_parent = parent.sub_track_parent();
+        let track = SpanTrack {
+            uuid: sequence.unique_uuid(),
+            parent_uuid: shared_parent.uuid(),
+            name: Cow::Borrowed(name),
+        };
+        Self {
+            descriptors: vec![shared_parent, track.descriptor()],
+            lifetime: LifetimeSlice::on_track(track),
         }
     }
 }
@@ -175,19 +229,19 @@ impl SpanPlacement {
 /// A span with `own_track_name` gets a new track of that name below the process track.
 /// Otherwise the span nests on the track of its nearest recorded ancestor while no other child
 /// of that ancestor is open there, and claims that track until it closes.
-/// A span that would overlap such a sibling gets a new track below the ancestor's track, and a
+/// A span that would overlap such a sibling gets a new sub-track of the ancestor's track, and a
 /// root span a new track below the process track, both named after the span.
 pub(crate) fn place_span<S>(
     span: &SpanRef<'_, S>,
     layer_id: LayerId,
     sequence: &TraceSequence,
-    own_track_name: Option<&str>,
+    own_track_name: Option<String>,
 ) -> SpanPlacement
 where
     S: for<'a> LookupSpan<'a>,
 {
     if let Some(track_name) = own_track_name {
-        return SpanPlacement::new_track(sequence, sequence.process_track_uuid(), track_name);
+        return SpanPlacement::root(sequence, Cow::Owned(track_name));
     }
 
     for ancestor in span.scope().skip(1) {
@@ -205,38 +259,60 @@ where
             ancestor_state.track_occupied = true;
             return SpanPlacement {
                 lifetime: LifetimeSlice {
-                    track_uuid: ancestor_state.track_uuid,
-                    track_occupied: false,
                     occupies: Some(ancestor.id()),
+                    ..LifetimeSlice::on_track(ancestor_state.track.clone())
                 },
-                new_track: None,
+                descriptors: Vec::new(),
             };
         }
 
         // Overlap a sibling
-        return SpanPlacement::new_track(sequence, ancestor_state.track_uuid, span.name());
+        return SpanPlacement::below(sequence, &ancestor_state.track, span.name());
     }
 
     // Root span
-    SpanPlacement::new_track(sequence, sequence.process_track_uuid(), span.name())
+    SpanPlacement::root(sequence, Cow::Borrowed(span.name()))
 }
 
-/// Returns the lifetime track of the nearest span that the layer `layer_id` records, among
-/// `span` and its ancestors.
+/// Where and when an event of a span is an instant on that span's track.
+pub(crate) struct EventPlacement {
+    pub(crate) track_uuid: u64,
+    /// The time of the event, at which the span's slice is the innermost open slice on the track.
+    pub(crate) timestamp: u64,
+}
+
+/// Places an event that belongs to `span` on the lifetime track of the nearest span that the layer
+/// `layer_id` records, among `span` and its ancestors.
 ///
+/// Returns `None` if there is no such span, or if a child's slice is open on its track, where the
+/// event would show inside that child.
 /// Only spans that the layer records hold its state, so `span` may come from a lookup that sees
 /// the spans its filter rejected as well.
-pub(crate) fn nearest_lifetime_track<R>(span: &SpanRef<'_, R>, layer_id: LayerId) -> Option<u64>
+pub(crate) fn place_event<R>(
+    span: &SpanRef<'_, R>,
+    layer_id: LayerId,
+    sequence: &TraceSequence,
+) -> Option<EventPlacement>
 where
     R: for<'a> LookupSpan<'a>,
 {
-    span.scope().find_map(|span| {
-        span.extensions()
+    for span in span.scope() {
+        let extensions = span.extensions();
+        let Some(lifetime) = extensions
             .get::<SpanStates>()
             .and_then(|states| states.get(layer_id))
             .and_then(|state| state.lifetime.as_ref())
-            .map(|lifetime| lifetime.track_uuid)
-    })
+        else {
+            continue;
+        };
+        // A child takes and frees the track under the lock of `extensions`, and begins after it
+        // took the track and ends before it frees it, so a time read here lies in no child.
+        return (!lifetime.track_occupied).then(|| EventPlacement {
+            track_uuid: lifetime.track.uuid,
+            timestamp: sequence.now(),
+        });
+    }
+    None
 }
 
 /// The span states of every [`PerfettoLayer`](crate::PerfettoLayer) on a registry, stored as one

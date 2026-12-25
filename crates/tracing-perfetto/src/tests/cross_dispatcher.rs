@@ -11,8 +11,8 @@
 //! [tokio-rs/tracing#2870]: https://github.com/tokio-rs/tracing/issues/2870
 
 use crate::tests::{
-    ReplayedSlice, annotated_layer, close_labeled, decode, replay_lifetime_slices, slice_named,
-    span_track_descriptors, track_name,
+    ReplayedSlice, annotated_layer, close_labeled, decode, replay_lifetime_slices,
+    shared_parent_name, slice_named, span_track_descriptors, track_name,
 };
 use googletest::prelude::*;
 use std::panic::AssertUnwindSafe;
@@ -129,7 +129,8 @@ fn child_closed_under_no_dispatcher_leaves_its_released_parent_open() -> Result<
     expect_false!(ended(slice_named(&slices, "parent")?));
     expect_false!(ended(root));
 
-    // The open parent still claims the root's track, so its sibling moves to a sub-track of it.
+    // The open parent still claims the root's track, so its sibling moves to a sub-track, below the
+    // parent that the sub-tracks of all "root" tracks share.
     let sibling = slice_named(&slices, "sibling")?;
     expect_true!(ended(sibling));
     expect_ne!(sibling.track_uuid, root.track_uuid);
@@ -138,7 +139,7 @@ fn child_closed_under_no_dispatcher_leaves_its_released_parent_open() -> Result<
         .find(|descriptor| descriptor.uuid == Some(sibling.track_uuid))
         .or_fail()?;
     expect_eq!(track_name(sibling_track), Some("sibling"));
-    expect_eq!(sibling_track.parent_uuid, Some(root.track_uuid));
+    expect_eq!(shared_parent_name(&trace, sibling_track), Some("root"));
     Ok(())
 }
 

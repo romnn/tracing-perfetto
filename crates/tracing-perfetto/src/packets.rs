@@ -17,10 +17,8 @@ use tracing::Metadata;
 /// The IDs do not come from the thread-local random generator, because spans and events are
 /// still recorded during thread teardown, after that generator may be gone.
 pub(crate) fn unique_uuid(pid: u32) -> u64 {
-    static HASH_KEYS: OnceLock<RandomState> = OnceLock::new();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    // The standard library's hash keys stay readable during thread teardown.
-    let hash_keys = HASH_KEYS.get_or_init(RandomState::new);
+    let hash_keys = hash_keys();
     loop {
         let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
         let id = id_for(hash_keys, pid, counter);
@@ -28,6 +26,22 @@ pub(crate) fn unique_uuid(pid: u32) -> u64 {
             return id;
         }
     }
+}
+
+/// Returns the ID of the track that stands for every track named `name` below `parent_uuid`, which
+/// is never 0.
+///
+/// It is a hash of the two, so it is the same on every thread without a registry of the tracks.
+/// It differs between layers, since each layer has a process track of its own.
+pub(crate) fn merged_track_uuid(parent_uuid: u64, name: &str) -> u64 {
+    hash_keys().hash_one((parent_uuid, name)).max(1)
+}
+
+/// Returns the hash keys of the process's IDs.
+fn hash_keys() -> &'static RandomState {
+    static HASH_KEYS: OnceLock<RandomState> = OnceLock::new();
+    // The standard library's hash keys stay readable during thread teardown.
+    HASH_KEYS.get_or_init(RandomState::new)
 }
 
 /// Returns the ID that the process `pid` draws for `counter` under `hash_keys`.

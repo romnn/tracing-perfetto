@@ -16,8 +16,11 @@
 //! there.
 //! A child that overlaps such a sibling gets a sub-track of its parent's track, named after the
 //! child.
-//! An event inside a span is an instant on that span's track, and any other event is an instant
-//! on the track of the thread that records it.
+//! An event inside a span is an instant on that span's track, unless a child of the span is open
+//! there, inside which the event would show.
+//! Such an event, and any event outside a span, is an instant on the track of the thread that
+//! records it, inside the slice of the span entered there, if any, also when the event names
+//! another one as its parent.
 //!
 //! Each thread's track shows where spans actually ran: every entry of a span is a slice from
 //! the enter to the exit, so each poll of an instrumented future is one slice on the worker that
@@ -33,7 +36,7 @@
 //! span that is open at the same time.
 //! Fifty concurrent tasks instrumented as `handle` show as one `handle` track with up to fifty
 //! lanes, each task's sequential children nested beneath its slice, and children that run
-//! concurrently, as in `join!`, on sub-tracks.
+//! concurrently, as in `join!`, on sub-tracks, which merge by name in the same way.
 //!
 //! Span fields, read when the span is created, control where its slice appears:
 //!
@@ -56,12 +59,12 @@
 //! The layer records every span and event that reaches it.
 //! To record only some, give it a [per-layer filter], which leaves the other layers of the
 //! registry unaffected.
-//! A span that the filter rejects has no slices, and what belongs to it goes on the track of its
-//! nearest recorded ancestor, whichever spans are entered on the recording thread:
+//! A span that the filter rejects has no slices, and what belongs to it is placed as if it belonged
+//! to its nearest recorded ancestor, whichever spans are entered on the recording thread:
 //!
 //! - Its recorded children nest on that ancestor's track.
-//! - An event inside it, or one that names it as its explicit parent, is an instant on that
-//!   ancestor's track, or on the thread's track when it has no recorded ancestor.
+//! - An event inside it, or one that names it as its explicit parent, goes where an event of that
+//!   ancestor goes, or on the thread's track when it has no recorded ancestor.
 //!
 //! That holds while the rejected span exists in the registry.
 //! When its callsite's interest is `never`, the rejected span is

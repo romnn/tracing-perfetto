@@ -7,8 +7,8 @@ use crate::idl::track_event;
 use crate::tests::{
     ReplayedSlice, TestWriter, annotated_layer, annotation_names, close_labeled, decode,
     decode_writes, events_of_type, instant_marked, replay_lifetime_slices, replay_slices,
-    slice_named, span_track_descriptors, thread_track_uuids, track_descriptor, track_event,
-    track_name,
+    shared_parent_name, slice_named, span_track_descriptors, thread_track_uuids, track_descriptor,
+    track_event, track_name,
 };
 use googletest::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -506,7 +506,7 @@ fn layer_moved_to_another_dispatcher_looks_spans_up_in_its_new_registry() -> Res
     Ok(())
 }
 
-/// A child that overlaps an open sibling gets a sub-track of the parent's track.
+/// A child that overlaps an open sibling gets a sub-track, below a track of the parent's name.
 ///
 /// Sharing the parent's track would interleave the siblings' slices, so the first sibling's end
 /// would close the second sibling's slice.
@@ -532,14 +532,16 @@ fn overlapping_children_get_a_sub_track_of_the_parent_track() -> Result<()> {
     let slices = replay_lifetime_slices(&trace)?;
     expect_that!(ended_slice_names(&slices), len(eq(4)));
 
-    // The overlapping child's track is named after it and sits below the parent's track.
+    // The overlapping child's track is named after it, and sits below a track that Perfetto merges
+    // with the parent's track, since it has the same name and parent.
     let root_track = span_track_named(&trace, "root")?;
     let second_track = span_track_named(&trace, "second")?;
     let second_descriptor = span_track_descriptors(&trace)
         .into_iter()
         .find(|descriptor| descriptor.uuid() == second_track)
         .or_fail()?;
-    expect_eq!(second_descriptor.parent_uuid, Some(root_track));
+    expect_ne!(second_descriptor.parent_uuid, Some(root_track));
+    expect_eq!(shared_parent_name(&trace, second_descriptor), Some("root"));
     expect_that!(span_track_descriptors(&trace), len(eq(2)));
 
     // The other children nest on the parent's track.
@@ -548,6 +550,52 @@ fn overlapping_children_get_a_sub_track_of_the_parent_track() -> Result<()> {
     expect_eq!(slice_named(&slices, "second")?.depth, 0);
     expect_eq!(slice_named(&slices, "third")?.track_uuid, root_track);
     expect_eq!(slice_named(&slices, "third")?.depth, 1);
+    Ok(())
+}
+
+/// An event of a span whose child is open on the span's track goes on the recording thread's
+/// track, and one recorded while no child is open there on the span's track.
+///
+/// On the span's track, trace processor puts the event inside the child's slice, whereas the
+/// innermost slice on the thread's track is the span's own entered slice.
+#[gtest]
+fn an_event_recorded_while_a_child_is_open_is_not_inside_the_child() -> Result<()> {
+    let (layer, output) = annotated_layer();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+    trace_span!("parent").in_scope(|| {
+        // The child is open without being entered, as when it instruments a spawned task.
+        {
+            let _child = trace_span!("child");
+            tracing::info!(marker = "while the child is open");
+        }
+        tracing::info!(marker = "after the child closed");
+    });
+
+    let trace = decode(&output)?;
+    let [thread_track] = thread_track_uuids(&trace)[..] else {
+        return fail!("expected one thread track");
+    };
+    expect_eq!(
+        instant_marked(&trace, "while the child is open")?
+            .event
+            .track_uuid,
+        Some(thread_track)
+    );
+    expect_eq!(
+        instant_marked(&trace, "after the child closed")?
+            .event
+            .track_uuid,
+        Some(span_track_named(&trace, "parent")?)
+    );
+
+    // Only the parent has a slice on the thread's track, so the event is inside that one.
+    let entered: Vec<_> = replay_slices(&trace)?
+        .into_iter()
+        .filter(|slice| slice.track_uuid == thread_track)
+        .map(|slice| slice.name)
+        .collect();
+    expect_eq!(entered, ["parent"]);
     Ok(())
 }
 
@@ -862,7 +910,8 @@ struct PacketPosition {
     position: usize,
 }
 
-/// Every track is described exactly once, in the write that first references it.
+/// Every track is described exactly once, in the write that first references it, except for the
+/// parent that sub-tracks share, which each write that references it describes again.
 ///
 /// Repeating the thread descriptor on every write bloats the trace, and a descriptor in a later
 /// write than the track's first use leaves a reader of a cut-short trace with an undescribed
@@ -925,23 +974,28 @@ fn each_track_is_described_once_with_its_first_use() -> Result<()> {
         }
     }
 
-    // Three thread tracks and three span tracks per thread are each described once.
+    // Three thread tracks and three span tracks per thread are each described once, and the one
+    // parent of the overlapping children with each of the three.
     let trace = decode(&output)?;
     expect_that!(thread_track_uuids(&trace), len(eq(3)));
     expect_that!(span_track_descriptors(&trace), len(eq(9)));
+    let shared_parents: Vec<_> = trace
+        .packet
+        .iter()
+        .filter_map(track_descriptor)
+        .filter(|descriptor| track_name(descriptor) == Some("second"))
+        .filter_map(|descriptor| descriptor.parent_uuid)
+        .collect();
     for (uuid, positions) in &descriptions {
-        expect_that!(
-            positions,
-            len(eq(1)),
-            "track {uuid} is described more than once"
-        );
+        let expected = if shared_parents.contains(uuid) { 3 } else { 1 };
+        expect_that!(positions, len(eq(expected)), "descriptions of track {uuid}");
     }
 
     // Each referenced track is described before its first use, in the same write unless it is
     // the process track of the preamble.
     for (uuid, first_reference) in &first_references {
-        let Some([description]) = descriptions.get(uuid).map(Vec::as_slice) else {
-            return fail!("track {uuid} is referenced but not described exactly once");
+        let Some([description, ..]) = descriptions.get(uuid).map(Vec::as_slice) else {
+            return fail!("track {uuid} is referenced but not described");
         };
         expect_that!(description.position, lt(first_reference.position));
         if !process_tracks.contains(uuid) {
@@ -1069,7 +1123,7 @@ fn concurrent_tasks_with_one_track_name_keep_every_track_nested() -> Result<()> 
     let slices = replay_lifetime_slices(&trace)?;
     expect_that!(ended_slice_names(&slices), len(eq(4 * TASKS)));
 
-    // Every task has its own "jobs" track, and its second concurrent child a sub-track of it.
+    // Every task has its own "jobs" track, and its second concurrent child a sub-track.
     let descriptors = span_track_descriptors(&trace);
     let job_tracks: HashSet<u64> = descriptors
         .iter()
@@ -1077,18 +1131,21 @@ fn concurrent_tasks_with_one_track_name_keep_every_track_nested() -> Result<()> 
         .map(|descriptor| descriptor.uuid())
         .collect();
     expect_that!(job_tracks, len(eq(TASKS)));
-    let right_track_parents: Vec<_> = descriptors
+    let right_tracks: Vec<_> = descriptors
         .iter()
         .filter(|descriptor| track_name(descriptor) == Some("right"))
+        .collect();
+    expect_that!(right_tracks, len(eq(TASKS)));
+
+    // The sub-tracks share one parent, as Perfetto merges only siblings of one name.
+    let parents: HashSet<_> = right_tracks
+        .iter()
         .map(|descriptor| descriptor.parent_uuid)
         .collect();
-    expect_that!(right_track_parents, len(eq(TASKS)));
-    expect_that!(
-        right_track_parents,
-        each(predicate(
-            |parent: &Option<u64>| parent.is_some_and(|parent| job_tracks.contains(&parent))
-        ))
-    );
+    expect_that!(parents, len(eq(1)));
+    for right_track in right_tracks {
+        expect_eq!(shared_parent_name(&trace, right_track), Some("jobs"));
+    }
     expect_that!(descriptors, len(eq(2 * TASKS)));
     Ok(())
 }
