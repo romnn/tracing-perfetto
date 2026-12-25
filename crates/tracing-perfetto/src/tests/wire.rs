@@ -177,7 +177,7 @@ fn expect_self_contained(trace: &idl::Trace) {
 
 /// Returns the calling thread's kernel ID from the first field of its procfs `stat` file.
 ///
-/// This source is independent of the `/proc/thread-self` link that the layer reads.
+/// This source is independent of the `gettid` system call that the layer makes.
 #[cfg(target_os = "linux")]
 fn procfs_kernel_thread_id() -> Result<i32> {
     let stat = std::fs::read_to_string("/proc/thread-self/stat").or_fail()?;
@@ -374,7 +374,7 @@ fn track_with_one_event<'a>(trace: &'a idl::Trace, name: &str) -> Result<&'a idl
 
 /// Threads whose kernel thread ID is unknown get distinct tracks that claim no thread ID.
 ///
-/// Without the kernel's ID, as on Linux without procfs, a thread descriptor needs a made-up
+/// Without the kernel's ID, as on FreeBSD, a thread descriptor needs a made-up
 /// ID; one that every such thread shares makes their descriptors claim the same thread, and
 /// trace processor merges their tracks.
 #[gtest]
