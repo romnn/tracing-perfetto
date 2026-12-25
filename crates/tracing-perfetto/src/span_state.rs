@@ -44,28 +44,31 @@ pub(crate) struct SpanState {
     /// It is unique to the span, so it never links a span to a parent whose track it
     /// shares.
     pub(crate) correlation_id: u64,
-    /// The slices that carry the span's fields.
-    pub(crate) kind: SpanKind,
-    /// The fields recorded after the span's creation.
+    /// The span's lifetime slice, if span lifetimes are recorded.
     ///
-    /// They are written on the lifetime slice's end, or, without span lifetimes, on the begin of
-    /// each slice entered after the record.
-    pub(crate) recorded_annotations: Vec<idl::DebugAnnotation>,
+    /// Its begin carries the span's creation fields and source location.
+    /// Without it, the begin of every entered slice carries the span's fields and location.
+    pub(crate) lifetime: Option<LifetimeSlice>,
+    /// The latest value of each field that the span's next slice event carries.
+    ///
+    /// They are the fields recorded after the span's creation, written on the lifetime slice's end,
+    /// or, without span lifetimes, all fields of the span, written on the begin of each slice
+    /// entered from then on.
+    pub(crate) annotations: Vec<idl::DebugAnnotation>,
 }
 
 impl SpanState {
-    /// Returns the span's lifetime slice, if span lifetimes are recorded.
-    pub(crate) fn lifetime(&self) -> Option<&LifetimeSlice> {
-        match &self.kind {
-            SpanKind::Lifetime(lifetime) => Some(lifetime),
-            SpanKind::Entered { .. } => None,
-        }
-    }
-
-    fn lifetime_mut(&mut self) -> Option<&mut LifetimeSlice> {
-        match &mut self.kind {
-            SpanKind::Lifetime(lifetime) => Some(lifetime),
-            SpanKind::Entered { .. } => None,
+    /// Records `annotations`, each of which replaces an earlier value of its field.
+    pub(crate) fn record(&mut self, annotations: Vec<idl::DebugAnnotation>) {
+        for annotation in annotations {
+            let earlier = self
+                .annotations
+                .iter_mut()
+                .find(|earlier| earlier.name_field == annotation.name_field);
+            match earlier {
+                Some(earlier) => *earlier = annotation,
+                None => self.annotations.push(annotation),
+            }
         }
     }
 
@@ -77,18 +80,10 @@ impl SpanState {
         &self,
         metadata: &'static Metadata<'static>,
     ) -> UnplacedEvent {
-        let (debug_annotations, location) = match &self.kind {
-            SpanKind::Lifetime(_) => (Vec::new(), None),
-            SpanKind::Entered {
-                creation_annotations,
-            } => (
-                creation_annotations
-                    .iter()
-                    .chain(&self.recorded_annotations)
-                    .cloned()
-                    .collect(),
-                SourceLocation::of(metadata),
-            ),
+        let (debug_annotations, location) = if self.lifetime.is_some() {
+            (Vec::new(), None)
+        } else {
+            (self.annotations.clone(), SourceLocation::of(metadata))
         };
         UnplacedEvent {
             event_type: idl::track_event::Type::SliceBegin,
@@ -98,19 +93,6 @@ impl SpanState {
             correlation_id: Some(self.correlation_id),
         }
     }
-}
-
-/// How a span is recorded, which decides the slices that carry its fields and source location.
-pub(crate) enum SpanKind {
-    /// The span has a lifetime slice from its creation to its close, which carries its fields and
-    /// source location, so its entered slices carry neither.
-    Lifetime(LifetimeSlice),
-    /// The span has only entered slices, and the begin of each carries its fields and source
-    /// location.
-    Entered {
-        /// The fields given at the span's creation.
-        creation_annotations: Vec<idl::DebugAnnotation>,
-    },
 }
 
 /// The lifetime slice of a span that a [`PerfettoLayer`](crate::PerfettoLayer) has begun and not
@@ -148,8 +130,9 @@ impl LifetimeSlice {
         if let Some(occupied_id) = self.occupies
             && let Some(occupied) = ctx.span(&occupied_id)
             && let Some(states) = occupied.extensions_mut().get_mut::<SpanStates>()
-            && let Some(occupied_lifetime) =
-                states.get_mut(layer_id).and_then(SpanState::lifetime_mut)
+            && let Some(occupied_lifetime) = states
+                .get_mut(layer_id)
+                .and_then(|state| state.lifetime.as_mut())
         {
             occupied_lifetime.track_occupied = false;
         }
@@ -212,7 +195,7 @@ where
         let Some(ancestor_state) = extensions
             .get_mut::<SpanStates>()
             .and_then(|states| states.get_mut(layer_id))
-            .and_then(SpanState::lifetime_mut)
+            .and_then(|state| state.lifetime.as_mut())
         else {
             continue;
         };
@@ -251,7 +234,7 @@ where
         span.extensions()
             .get::<SpanStates>()
             .and_then(|states| states.get(layer_id))
-            .and_then(SpanState::lifetime)
+            .and_then(|state| state.lifetime.as_ref())
             .map(|lifetime| lifetime.track_uuid)
     })
 }

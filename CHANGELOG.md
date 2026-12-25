@@ -5,6 +5,11 @@
 - **Sampling the process memory on Linux costs the same whatever the process's size.** The sampler
   reads `/proc/self/statm`, where it read `/proc/self/smaps`, which took about 60 ms per sample in a
   process with 2 GiB resident.
+- **Counters that differ only in the last segment of their name get a track each.**
+  `counter.cache.hits` and `counter.cache.misses` were written to one track, with the unit of the first
+  value.
+- **A span carries only the latest value of a field that is recorded again.** Every earlier value stayed
+  in memory until the span closed and was written with it.
 - **Thread tracks carry the kernel's thread ID on Android, and on Linux without procfs.** Their
   slices then line up with the scheduler data of a system trace.
 - **Recording a span takes about half the time with a buffered writer.** The layer reads the process ID

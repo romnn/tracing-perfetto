@@ -5,9 +5,9 @@ use crate::PerfettoLayer;
 use crate::idl;
 use crate::idl::track_event;
 use crate::tests::{
-    ReplayedSlice, TestWriter, annotated_layer, annotation_names, decode, instant_marked,
-    replay_slices, span_track_descriptors, thread_track_uuids, track_descriptor, track_event,
-    track_name,
+    ReplayedSlice, TestWriter, annotated_layer, annotation_names, annotation_value, decode,
+    instant_marked, replay_slices, span_track_descriptors, thread_track_uuids, track_descriptor,
+    track_event, track_name,
 };
 use googletest::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -561,7 +561,7 @@ fn entered_slices_without_span_lifetimes_share_a_correlation_id_per_span() -> Re
 }
 
 /// Without span lifetimes, each entered slice's begin carries the span's source location, its
-/// creation fields and the fields recorded so far.
+/// creation fields and the fields recorded so far, each with its latest value.
 ///
 /// The entered slices are then the span's only slices, so fields kept for a lifetime slice
 /// would never reach the trace.
@@ -575,10 +575,11 @@ fn entered_slices_without_span_lifetimes_carry_the_span_fields() -> Result<()> {
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
     {
-        // The second entry follows a recorded field.
+        // The second entry follows a recorded field and a new value of the creation field.
         let span = trace_span!("detailed", initial = 1, late = field::Empty);
         span.in_scope(|| {});
         span.record("late", 2);
+        span.record("initial", 3);
         span.in_scope(|| {});
     }
 
@@ -591,6 +592,10 @@ fn entered_slices_without_span_lifetimes_carry_the_span_fields() -> Result<()> {
     expect_eq!(
         annotation_names(&after.begin_annotations),
         ["initial", "late"]
+    );
+    expect_eq!(
+        annotation_value(&after.begin_annotations, "initial"),
+        Some(&idl::debug_annotation::Value::IntValue(3))
     );
     expect_true!(before.has_source_location);
     expect_true!(after.has_source_location);

@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Debug annotations are off by default, because formatting every field costs time on every span
-and event, and the fields recorded on a span stay in memory until it closes.
+and event, and the latest value of each field recorded on a span stays in memory until it closes.
 
 ## Installing
 
@@ -130,8 +130,10 @@ tracing::info!(counter.queue_depth = 3, counter.buffered.bytes = 4096_u64, "enqu
 - When the rest of the field's name has more than one `.`-segment, the last one is the counter's
   unit: `bytes`, `ns` and `count` are the counter units that Perfetto knows, and any other unit is
   shown as written.
-- Each counter track sits below the process track, so the values of one counter from every thread
-  are one series, and the unit of the counter's first value is the unit of its track.
+- Each distinct field name is a counter of its own, so `counter.cache.hits` and
+  `counter.cache.misses` are two tracks named `cache` with different units.
+  A counter track sits below the process track, so the values of one counter from every thread are
+  one series.
 - An integer that fits an `i64` is written as an integer, and any other number as the nearest
   double, so a `u64` above `i64::MAX` keeps its magnitude but may lose its last digits.
 - The event is still an instant, which carries its other fields as debug annotations when

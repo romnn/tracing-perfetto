@@ -759,7 +759,8 @@ fn track_name_names_the_track_and_otel_name_the_slices() -> Result<()> {
     Ok(())
 }
 
-/// Fields recorded after a span's creation are annotations on its slice's end.
+/// Fields recorded after a span's creation are annotations on its slice's end, each with its
+/// latest value.
 ///
 /// The begin is already written when a field is recorded, so a recorded value kept anywhere but
 /// the end would be lost.
@@ -770,6 +771,7 @@ fn recorded_fields_are_annotations_on_the_end() -> Result<()> {
 
     {
         let span = trace_span!("recorded", initial = 1, late = field::Empty);
+        span.record("late", 1);
         span.record("late", 2);
     }
 
