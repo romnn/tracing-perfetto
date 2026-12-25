@@ -130,8 +130,10 @@
 //! counter's unit, as in `counter.buffered.bytes`.
 //! The units `bytes`, `ns` and `count` are the counter units that Perfetto knows, and any other
 //! unit is shown as written.
-//! Each counter track sits below the process track, so the values of one counter from every
-//! thread are one series, and the unit of the counter's first value is the unit of its track.
+//! Each distinct field name is a counter of its own, so `counter.cache.hits` and
+//! `counter.cache.misses` are two tracks named `cache` with different units.
+//! A counter track sits below the process track, so the values of one counter from every thread
+//! are one series.
 //!
 //! An integer that fits an `i64` is written as an integer, and any other number as the nearest
 //! double, so a `u64` above `i64::MAX` keeps its magnitude but may lose its last digits.

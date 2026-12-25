@@ -430,6 +430,50 @@ fn record_depth_on_a_thread(dispatch: &tracing::Dispatch, depth: i64) -> thread:
     })
 }
 
+/// Counters that differ only in their unit are two tracks, each with its own unit and values.
+#[gtest]
+fn counters_that_differ_only_in_their_unit_are_two_series() -> Result<()> {
+    let (layer, output) = plain_layer();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+    for round in 0..2_i64 {
+        tracing::info!(
+            counter.cache.hits = 100 + round,
+            counter.cache.misses = round,
+            "looked up"
+        );
+    }
+
+    let trace = decode(&output)?;
+    let tracks: Vec<_> = counter_tracks(&trace, "cache")
+        .into_iter()
+        .map(|track| {
+            let unit_name = declared_unit(track.descriptor).and_then(|unit| unit.unit_name);
+            (unit_name, track.values)
+        })
+        .collect();
+    expect_eq!(
+        tracks,
+        [
+            (
+                Some("hits"),
+                vec![
+                    CounterValueField::CounterValue(100),
+                    CounterValueField::CounterValue(101)
+                ]
+            ),
+            (
+                Some("misses"),
+                vec![
+                    CounterValueField::CounterValue(0),
+                    CounterValueField::CounterValue(1)
+                ]
+            ),
+        ]
+    );
+    Ok(())
+}
+
 /// Two threads that write the first value of one counter at the same time describe its track
 /// once, and both values land on it.
 ///

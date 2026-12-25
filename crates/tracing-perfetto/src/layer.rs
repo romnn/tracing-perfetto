@@ -10,9 +10,7 @@ use crate::process_memory::sampler::{
 };
 use crate::process_memory::{self, ProcessMemorySource};
 use crate::sink::TraceSink;
-use crate::span_state::{
-    self, LayerId, LifetimeSlice, SpanKind, SpanPlacement, SpanState, SpanStates,
-};
+use crate::span_state::{self, LayerId, LifetimeSlice, SpanPlacement, SpanState, SpanStates};
 use crate::thread_state::ThreadStates;
 use crate::writer::PerfettoWriter;
 use crate::{idl, thread_track};
@@ -117,7 +115,7 @@ impl<W: PerfettoWriter + Send + Sync + 'static> PerfettoLayer<W> {
     /// Configures whether spans and events carry their fields as debug annotations.
     ///
     /// Disabled by default, because formatting every field costs time on every span and event,
-    /// and the fields recorded on a span stay in memory until it closes.
+    /// and the latest value of each field recorded on a span stays in memory until it closes.
     /// When enabled, an event's fields are annotations on its instant, except for the numeric
     /// `counter.*` fields, which are values on counter tracks either way.
     /// A span's creation fields are annotations on its lifetime slice's begin, and fields
@@ -420,7 +418,7 @@ where
             .map_or(Cow::Borrowed(span.name()), Cow::Owned);
 
         let correlation_id = self.sink.sequence().unique_uuid();
-        let kind = if self.config.span_lifetimes {
+        let (lifetime, annotations) = if self.config.span_lifetimes {
             let begin = UnplacedEvent {
                 event_type: idl::track_event::Type::SliceBegin,
                 name: Some(slice_name.clone()),
@@ -428,24 +426,19 @@ where
                 debug_annotations: debug_annotations.annotations,
                 correlation_id: Some(correlation_id),
             };
-            SpanKind::Lifetime(self.begin_lifetime_slice(
-                &span,
-                naming.track_name.as_deref(),
-                begin,
-            ))
+            let lifetime = self.begin_lifetime_slice(&span, naming.track_name.as_deref(), begin);
+            (Some(lifetime), Vec::new())
         } else {
             // Without a lifetime slice to carry them, the creation fields go on every entered
             // slice.
-            SpanKind::Entered {
-                creation_annotations: debug_annotations.annotations,
-            }
+            (None, debug_annotations.annotations)
         };
 
         let span_state = SpanState {
             slice_name,
             correlation_id,
-            kind,
-            recorded_annotations: Vec::new(),
+            lifetime,
+            annotations,
         };
         SpanStates::insert(&mut span.extensions_mut(), self.layer_id, span_state);
     }
@@ -479,9 +472,7 @@ where
         if let Some(states) = span.extensions_mut().get_mut::<SpanStates>()
             && let Some(span_state) = states.get_mut(self.layer_id)
         {
-            span_state
-                .recorded_annotations
-                .append(&mut debug_annotations.annotations);
+            span_state.record(debug_annotations.annotations);
         }
     }
 
@@ -579,14 +570,14 @@ where
         else {
             return;
         };
-        let SpanKind::Lifetime(lifetime) = span_state.kind else {
+        let Some(lifetime) = span_state.lifetime else {
             return;
         };
 
         self.write_on_span_track(
             lifetime.track_uuid,
             None,
-            UnplacedEvent::slice_end(span_state.recorded_annotations),
+            UnplacedEvent::slice_end(span_state.annotations),
             self.sink.sequence().now(),
         );
 
