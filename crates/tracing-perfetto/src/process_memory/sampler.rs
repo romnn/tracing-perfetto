@@ -46,7 +46,8 @@ pub(crate) struct ProcessMemorySamplerConfig<W> {
     pub(crate) source: Arc<dyn ProcessMemorySource>,
 }
 
-/// A running sampler thread, which writes until [`Self::request_stop`] stops it.
+/// A running sampler thread, which writes until [`Self::request_stop`] stops it or the sink takes
+/// no more writes.
 pub(crate) struct ProcessMemorySampler {
     /// Dropping this wakes the thread from its wait for the next sample and ends it.
     ///
@@ -66,6 +67,7 @@ pub(crate) struct ProcessMemorySampler {
 impl ProcessMemorySampler {
     /// Spawns a thread that samples `config.source` every `config.interval`.
     ///
+    /// The thread also ends by itself once a failed write closed the sink's gate.
     /// The counter track's descriptor is written with the first sample of the layer's first
     /// sampler, and the track counts as described only once that write succeeds.
     /// Intervals without a value are skipped.
@@ -84,7 +86,7 @@ impl ProcessMemorySampler {
         let join_handle = spawn_thread(move || {
             // Stored before the source or the writer can call back into the layer.
             sampler_thread_id.get_or_init(thread_id::get);
-            loop {
+            while !config.sink.gate().is_closed() {
                 let rss_bytes = config.source.resident_set_size_bytes();
                 // A stop requested while the source was read, possibly by the source
                 // finishing the trace itself, discards the sample, which could otherwise
