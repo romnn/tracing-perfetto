@@ -7,3 +7,5 @@
   process with 2 GiB resident.
 - **Thread tracks carry the kernel's thread ID on Android, and on Linux without procfs.** Their
   slices then line up with the scheduler data of a system trace.
+- **The crate compiles in seconds and records spans with less memory.** Its bindings hold only the
+  Perfetto messages and fields that it writes, instead of the whole trace schema.

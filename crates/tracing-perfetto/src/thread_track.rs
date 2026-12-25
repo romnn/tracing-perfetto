@@ -48,7 +48,6 @@ pub(crate) fn current_thread_track_descriptor(process_track_uuid: u64) -> idl::T
             pid: Some(pid),
             tid: Some(tid),
             thread_name: thread_name.clone(),
-            ..Default::default()
         });
     let fallback = thread.is_none();
     idl::TrackDescriptor {

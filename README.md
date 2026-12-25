@@ -302,14 +302,15 @@ clock snapshot.
 
 The Perfetto bindings in `crates/tracing-perfetto/src/generated/` are committed, so building the
 crate needs neither `protoc` nor a build script.
-`task protos:update` fetches the trace proto of the Perfetto release named in `taskfile.yaml`
-and regenerates them; `task protos` regenerates them from the current `protos/`.
+They cover only the messages and fields that the layer writes, which
+`protos/perfetto_trace.proto` holds as an excerpt of Perfetto's schema.
+To write another field, copy its definition from upstream into that file and run `task protos`.
 
 ## License
 
 MIT.
-The vendored `protos/perfetto_trace.proto` is part of Perfetto and licensed under the Apache License
-2.0; see `protos/LICENSE`.
+The definitions in `protos/perfetto_trace.proto` are taken from Perfetto and licensed under the
+Apache License 2.0; see `protos/LICENSE`.
 
 ## Acknowledgements
 

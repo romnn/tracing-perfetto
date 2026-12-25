@@ -33,7 +33,6 @@ impl DebugAnnotations {
                 field.name().to_string(),
             )),
             value: Some(value),
-            ..Default::default()
         });
     }
 }

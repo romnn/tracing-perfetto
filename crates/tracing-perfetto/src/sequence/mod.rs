@@ -131,7 +131,6 @@ fn snapshot_clock(clock_id: Option<u32>, timestamp: u64) -> idl::clock_snapshot:
     idl::clock_snapshot::Clock {
         clock_id,
         timestamp: Some(timestamp),
-        ..Default::default()
     }
 }
 
