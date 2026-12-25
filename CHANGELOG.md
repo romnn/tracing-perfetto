@@ -7,6 +7,9 @@
   process with 2 GiB resident.
 - **Thread tracks carry the kernel's thread ID on Android, and on Linux without procfs.** Their
   slices then line up with the scheduler data of a system trace.
+- **A layer whose trace ended costs almost nothing.** After `FinishHandle::finish` or a failed write it
+  no longer builds and encodes what it then throws away, and a failed write ends the process-memory
+  sampler.
 - **Recording a span takes about half the time with a buffered writer.** The layer reads the process ID
   once, where each span made six `getpid` system calls.
 - **The crate compiles in seconds and records spans with less memory.** Its bindings hold only the

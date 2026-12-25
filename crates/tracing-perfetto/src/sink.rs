@@ -37,10 +37,11 @@ pub(crate) struct TraceSink<W> {
 /// [`FinishHandle`]: crate::FinishHandle
 pub(crate) struct WriteGate {
     state: parking_lot::Mutex<GateState>,
-    /// Whether the gate is closed, which only the holder of the state lock changes.
+    /// Whether the gate is closed, by the end of the trace or by a failed write, which only the
+    /// holder of the state lock changes.
     ///
-    /// Once set, no write reaches the writer, and the thread that set it flushes the writer
-    /// before it releases the lock, unless it set it because the writer panicked.
+    /// Once set, no write reaches the writer.
+    /// It is separate from the state so that a closed gate is seen without the lock.
     closed: AtomicBool,
     /// The call to the writer that a thread makes while it holds the state lock, while one does.
     ///
@@ -68,20 +69,20 @@ struct WriterCall {
     close_requested: bool,
 }
 
-enum GateState {
-    /// Nothing has been written, so the next write begins with the preamble.
-    Pending,
-    /// The preamble is written, and every write so far succeeded.
-    Open,
-    /// A write or the flush failed, so no more writes reach the writer.
+#[derive(Default)]
+struct GateState {
+    /// Whether the preamble is written, with which the first write begins.
+    preamble_written: bool,
+    /// Whether the writer is never called again, because the trace ended with its flush or the
+    /// writer panicked.
+    writer_done: bool,
+    /// The first error of a write or of the flush, until a [`FinishHandle`] reports it, which is
+    /// [`WRITER_PANICKED`] for a writer that panicked.
     ///
-    /// It holds the error until a [`FinishHandle`] reports it, which is [`WRITER_PANICKED`] for
-    /// a writer that panicked.
-    /// A gate fails only once, so a later failure of the flush is neither kept nor reported,
-    /// also after the first error was reported.
+    /// It is reported only once the writer is done, so no later failure takes its place.
     ///
     /// [`FinishHandle`]: crate::FinishHandle
-    Failed(Option<std::io::Error>),
+    error: Option<std::io::Error>,
 }
 
 impl WriteGate {
@@ -90,21 +91,36 @@ impl WriteGate {
     /// Waits for the write in progress, so the calling thread must not be inside a call to the
     /// writer.
     pub(crate) fn take_error(&self) -> Option<std::io::Error> {
-        match &mut *self.state.lock() {
-            GateState::Failed(error) => error.take(),
-            GateState::Pending | GateState::Open => None,
-        }
+        self.state.lock().error.take()
     }
 
     /// Returns whether the gate is closed, after which no write reaches the writer.
+    ///
+    /// It takes no lock.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Returns whether a write by the calling thread is dropped, because the gate is closed or
+    /// the thread is inside a call to the writer.
+    ///
+    /// The layer's callbacks ask before they build what they would write.
+    pub(crate) fn drops_writes(&self) -> bool {
+        self.is_closed() || self.is_calling_writer()
+    }
+
+    /// Closes the gate for `error`, and keeps it unless an earlier one is kept.
+    ///
+    /// The caller holds the state lock.
+    fn fail(&self, state: &mut GateState, error: std::io::Error) {
+        self.closed.store(true, Ordering::Release);
+        state.error.get_or_insert(error);
     }
 
     /// Returns whether the calling thread is inside a call to the writer, holding the state lock.
     ///
     /// Nothing that the thread records there is written, see [`TraceSink::write`].
-    pub(crate) fn is_calling_writer(&self) -> bool {
+    fn is_calling_writer(&self) -> bool {
         self.writer_call
             .lock()
             .as_ref()
@@ -116,10 +132,8 @@ impl WriteGate {
     ///
     /// The caller holds the state lock.
     fn fail_for_writer_panic(&self, state: &mut GateState) {
-        self.closed.store(true, Ordering::Release);
-        if !matches!(state, GateState::Failed(_)) {
-            *state = GateState::Failed(Some(std::io::Error::other(WRITER_PANICKED)));
-        }
+        state.writer_done = true;
+        self.fail(state, std::io::Error::other(WRITER_PANICKED));
     }
 
     /// Asks the call to the writer that the calling thread is inside, if it is inside one, to
@@ -232,7 +246,7 @@ impl<W> TraceSink<W> {
             writer,
             sequence: TraceSequence::new(),
             gate: Arc::new(WriteGate {
-                state: parking_lot::Mutex::new(GateState::Pending),
+                state: parking_lot::Mutex::default(),
                 closed: AtomicBool::new(false),
                 writer_call: parking_lot::Mutex::default(),
                 #[cfg(test)]
@@ -268,7 +282,7 @@ impl<W: PerfettoWriter> TraceSink<W> {
     pub(crate) fn write(&self, trace: &idl::Trace) -> bool {
         // A span or event that the writer records, also through a panic hook that records the
         // writer's panic, would wait for the state lock that its own thread holds.
-        if self.gate.is_calling_writer() {
+        if self.gate.drops_writes() {
             return false;
         }
         let Some(message) = encode(trace) else {
@@ -286,34 +300,29 @@ impl<W: PerfettoWriter> TraceSink<W> {
     }
 
     /// Writes `message`, preceded by the preamble if nothing was written yet, unless the gate
-    /// is closed or failed.
+    /// is closed.
     fn write_locked(&self, state: &mut GateState, message: BytesMut) -> bool {
         if self.gate.is_closed() {
             return false;
         }
-        match *state {
-            GateState::Failed(_) => return false,
-            GateState::Open => {}
-            GateState::Pending => {
-                let Some(preamble) = encode(&self.sequence.preamble_trace()) else {
-                    return false;
-                };
-                if !self.write_message(state, preamble) {
-                    return false;
-                }
-                *state = GateState::Open;
+        if !state.preamble_written {
+            let Some(preamble) = encode(&self.sequence.preamble_trace()) else {
+                return false;
+            };
+            if !self.write_message(state, preamble) {
+                return false;
             }
+            state.preamble_written = true;
         }
         self.write_message(state, message)
     }
 
-    /// Hands `message` to the writer, and fails the gate if the write fails.
+    /// Hands `message` to the writer, and closes the gate if the write fails.
     fn write_message(&self, state: &mut GateState, message: BytesMut) -> bool {
         match call_writer(|| self.writer.write_log(message)) {
             Some(Ok(())) => true,
             Some(Err(err)) => {
-                // Only the first failure gets here, since the gate stays failed after it.
-                *state = GateState::Failed(Some(err));
+                self.gate.fail(state, err);
                 false
             }
             None => {
@@ -323,24 +332,22 @@ impl<W: PerfettoWriter> TraceSink<W> {
         }
     }
 
-    /// Closes the gate and flushes the writer, unless the gate is closed already.
+    /// Closes the gate and flushes the writer, unless the writer is done already.
     ///
     /// The caller holds the state lock and has marked itself as [`CallingWriter`], so that a
     /// finish from inside the flush does not wait for that lock.
     /// The writer is flushed after a failed write too, which lets a buffering writer pass on the
     /// whole messages it took before the failure.
-    /// A failed flush fails the gate, unless a write failed before.
+    /// The error of a failed flush is kept, unless a write failed before.
     fn close_locked(&self, state: &mut GateState) {
-        if self.gate.closed.swap(true, Ordering::AcqRel) {
+        if state.writer_done {
             return;
         }
+        state.writer_done = true;
+        self.gate.closed.store(true, Ordering::Release);
         match call_writer(|| self.writer.flush()) {
             Some(Ok(())) => {}
-            Some(Err(err)) => {
-                if !matches!(state, GateState::Failed(_)) {
-                    *state = GateState::Failed(Some(err));
-                }
-            }
+            Some(Err(err)) => self.gate.fail(state, err),
             None => self.gate.fail_for_writer_panic(state),
         }
     }

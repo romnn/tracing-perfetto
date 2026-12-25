@@ -11,6 +11,7 @@ use googletest::prelude::*;
 use parking_lot::Mutex;
 use prost::Message;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 use tracing::{field, info, info_span};
@@ -429,12 +430,12 @@ impl crate::process_memory::ProcessMemorySource for AnnouncingProcessMemory {
     }
 }
 
-/// A counter track descriptor whose write fails is never followed by a sample on that track.
+/// A counter track descriptor whose write fails is never followed by a sample on that track, and
+/// ends the sampler.
 ///
-/// A sampler that took the counter track for described after the failed write would write every
-/// later sample on a track the trace never describes.
+/// A sampler that went on would read its source every interval for samples that nobody gets.
 #[gtest]
-fn a_failed_counter_descriptor_write_leaves_no_sample_on_the_counter_track() -> Result<()> {
+fn a_failed_counter_descriptor_write_ends_the_sampler() -> Result<()> {
     let writer = FailingWriter::new(0, describes_a_counter);
     let output = writer.output();
     let (announcements, announced) = mpsc::channel();
@@ -444,15 +445,63 @@ fn a_failed_counter_descriptor_write_leaves_no_sample_on_the_counter_track() -> 
     );
     let finish = layer.finish_handle();
 
-    // The sampler writes each sample before it reads the next, so the third announcement proves
-    // that the failed first sample and a second one were written.
-    for _ in 0..3 {
-        announced.recv().or_fail()?;
-    }
+    // The sampler thread drops the source, and with it the sender, when it ends.
+    announced.recv_timeout(RELEASE_BOUND).or_fail()?;
+    expect_eq!(
+        announced.recv_timeout(RELEASE_BOUND),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
     expect_finish_reports_the_failure(&finish)?;
 
     expect_readable_up_to_failure(&output)?;
     Ok(())
+}
+
+/// A field value that counts how often it is formatted.
+#[derive(Clone, Default)]
+struct CountsFormatting(Arc<AtomicUsize>);
+
+impl std::fmt::Debug for CountsFormatting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(count) = self;
+        count.fetch_add(1, Ordering::Relaxed);
+        f.write_str("formatted")
+    }
+}
+
+/// Records a span and an event that carry `value`.
+fn record_value(value: &CountsFormatting) {
+    let span = info_span!("work", ?value, late = field::Empty);
+    span.record("late", field::debug(value));
+    span.in_scope(|| info!(?value, "working"));
+}
+
+/// Once the trace takes no more writes, because it is finished or a write failed, the layer no
+/// longer reads the fields of spans and events.
+///
+/// A layer that found out only at the writer would go on paying for every span of the process.
+#[gtest]
+fn a_layer_that_writes_nothing_more_formats_no_fields() {
+    let finished = PerfettoLayer::new(std::io::sink).with_debug_annotations(true);
+    let finish = finished.finish_handle();
+    let value = CountsFormatting::default();
+    let CountsFormatting(formatted) = &value;
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(finished), || {
+        record_value(&value);
+        expect_eq!(formatted.load(Ordering::Relaxed), 3);
+        expect_that!(finish.finish(), ok(anything()));
+        record_value(&value);
+        expect_eq!(formatted.load(Ordering::Relaxed), 3);
+    });
+
+    let failed = failing_layer(FailingWriter::new(0, any_message));
+    let value = CountsFormatting::default();
+    let CountsFormatting(formatted) = &value;
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(failed), || {
+        info!("fails to write");
+        record_value(&value);
+        expect_eq!(formatted.load(Ordering::Relaxed), 0);
+    });
 }
 
 /// An event counter whose descriptor fails to write leaves no value on an undescribed track, and

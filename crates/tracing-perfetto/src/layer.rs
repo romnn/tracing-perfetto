@@ -163,8 +163,9 @@ impl<W: PerfettoWriter + Send + Sync + 'static> PerfettoLayer<W> {
     ///
     /// The samples come from [`process_memory::default_process_memory_source`].
     /// On a platform it does not support, the layer is returned unchanged.
-    /// The sampler runs on its own thread until the layer is dropped or its trace is finished
-    /// through a [`FinishHandle`], which stops it without waiting for the rest of its interval.
+    /// The sampler runs on its own thread until a write fails, the layer is dropped or its trace is
+    /// finished through a [`FinishHandle`], which stops it without waiting for the rest of its
+    /// interval.
     /// An `interval` shorter than one millisecond samples every millisecond.
     #[must_use]
     pub fn with_process_memory_rss(self, interval: Duration) -> Self {
@@ -401,7 +402,7 @@ where
         // span would put its events on an undescribed track, or end its parent's slice when it
         // closes.
         // Its events then land on the track of its nearest recorded ancestor.
-        if self.sink.gate().is_calling_writer() {
+        if self.sink.gate().drops_writes() {
             return;
         }
         let Some(span) = ctx.span(id) else {
@@ -451,7 +452,7 @@ where
     }
 
     fn on_record(&self, span: &span::Id, values: &span::Record<'_>, ctx: Context<'_, S>) {
-        if !self.config.debug_annotations {
+        if !self.config.debug_annotations || self.sink.gate().is_closed() {
             return;
         }
         let Some(span) = ctx.span(span) else {
@@ -491,7 +492,7 @@ where
         // Building them may describe the thread's track, which looks up the thread's name
         // through `std::thread::current`, and that panics in a destructor that runs after the
         // thread's handle is gone, such as one that finishes the trace and so flushes the writer.
-        if self.sink.gate().is_calling_writer() {
+        if self.sink.gate().drops_writes() {
             return;
         }
         let metadata = event.metadata();
@@ -526,7 +527,7 @@ where
         // The writer's entries are skipped for the same reason as its events, and its exits with
         // them, so that an exit inside the writer never ends a slice that an entry outside it
         // began.
-        if !self.config.thread_slices || self.sink.gate().is_calling_writer() {
+        if !self.config.thread_slices || self.sink.gate().drops_writes() {
             return;
         }
         let Some(span) = ctx.span(id) else {
@@ -553,7 +554,7 @@ where
     }
 
     fn on_exit(&self, id: &Id, _ctx: Context<'_, S>) {
-        if !self.config.thread_slices || self.sink.gate().is_calling_writer() {
+        if !self.config.thread_slices || self.sink.gate().drops_writes() {
             return;
         }
         // Only the thread's own stack decides what ends, because the exiting span may be closed
@@ -568,6 +569,9 @@ where
     }
 
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        if self.sink.gate().is_closed() {
+            return;
+        }
         let Some(span) = ctx.span(&id) else {
             return;
         };
