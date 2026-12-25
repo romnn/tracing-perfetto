@@ -25,10 +25,10 @@ pub(crate) struct CounterTrack {
 }
 
 impl CounterTrack {
-    /// Returns a track that is not described yet, with a new UUID.
-    pub(crate) fn new() -> Self {
+    /// Returns a track with the UUID `uuid` that is not described yet.
+    pub(crate) fn new(uuid: u64) -> Self {
         Self {
-            uuid: packets::unique_uuid(),
+            uuid,
             described: AtomicBool::new(false),
         }
     }

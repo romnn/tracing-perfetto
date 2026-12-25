@@ -500,7 +500,7 @@ fn unique_ids_are_nonzero_and_never_repeat() -> Result<()> {
             .map(|_| {
                 scope.spawn(|| {
                     (0..IDS_PER_THREAD)
-                        .map(|_| crate::packets::unique_uuid())
+                        .map(|_| crate::packets::unique_uuid(std::process::id()))
                         .collect::<Vec<_>>()
                 })
             })

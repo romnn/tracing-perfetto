@@ -7,23 +7,23 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::Metadata;
 
-/// Returns an ID for a track or a correlation, which is never 0 and never repeats within the
-/// process.
+/// Returns an ID for a track or a correlation in the process `pid`, which is never 0 and never
+/// repeats within the process.
 ///
 /// Each ID is a process-wide counter passed through a bijective mix keyed by the process ID, so
 /// IDs differ between processes and need no central registry.
-/// The process ID is read on every call, so a child forked after the parent drew IDs draws
-/// different ones, although it inherits the parent's counter and hash keys.
+/// A child forked after the parent drew IDs draws different ones for its own `pid`, although it
+/// inherits the parent's counter and hash keys.
 /// The IDs do not come from the thread-local random generator, because spans and events are
 /// still recorded during thread teardown, after that generator may be gone.
-pub(crate) fn unique_uuid() -> u64 {
+pub(crate) fn unique_uuid(pid: u32) -> u64 {
     static HASH_KEYS: OnceLock<RandomState> = OnceLock::new();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     // The standard library's hash keys stay readable during thread teardown.
     let hash_keys = HASH_KEYS.get_or_init(RandomState::new);
     loop {
         let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let id = id_for(hash_keys, std::process::id(), counter);
+        let id = id_for(hash_keys, pid, counter);
         if id != 0 {
             return id;
         }
@@ -74,10 +74,11 @@ pub(crate) fn counter_event(
     event
 }
 
-/// Returns the packet that describes the process track `process_track_uuid` of this process.
-pub(crate) fn process_descriptor_packet(process_track_uuid: u64) -> idl::TracePacket {
+/// Returns the packet that describes the process track `process_track_uuid` of this process, whose
+/// ID is `pid`.
+pub(crate) fn process_descriptor_packet(process_track_uuid: u64, pid: i32) -> idl::TracePacket {
     let process = idl::ProcessDescriptor {
-        pid: Some(i32::try_from(std::process::id()).unwrap_or(i32::MAX)),
+        pid: Some(pid),
         process_name: process_name(),
     };
     track_descriptor_packet(idl::TrackDescriptor {

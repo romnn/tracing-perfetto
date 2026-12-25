@@ -95,12 +95,13 @@ impl<W: PerfettoWriter + Send + Sync + 'static> PerfettoLayer<W> {
         let sink = Arc::new(TraceSink::new(writer));
         let weak_sink = Arc::downgrade(&sink);
         let lifecycle = Arc::new(TraceLifecycle::new(weak_sink, Arc::clone(sink.gate())));
+        let process_memory_rss_track = Arc::new(CounterTrack::new(sink.sequence().unique_uuid()));
         Self {
             layer_id,
             sink,
             config: Config::default(),
             threads: ThreadStates::new(layer_id),
-            process_memory_rss_track: Arc::new(CounterTrack::new()),
+            process_memory_rss_track,
             event_counters: EventCounterTracks::default(),
             lifecycle,
             dispatch: OnceLock::new(),
@@ -297,12 +298,7 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
         let SpanPlacement {
             lifetime,
             new_track,
-        } = span_state::place_span(
-            span,
-            self.layer_id,
-            self.sink.sequence().process_track_uuid(),
-            own_track_name,
-        );
+        } = span_state::place_span(span, self.layer_id, self.sink.sequence(), own_track_name);
         self.write_on_span_track(
             lifetime.track_uuid,
             new_track,
@@ -423,7 +419,7 @@ where
             .slice_name
             .map_or(Cow::Borrowed(span.name()), Cow::Owned);
 
-        let correlation_id = packets::unique_uuid();
+        let correlation_id = self.sink.sequence().unique_uuid();
         let kind = if self.config.span_lifetimes {
             let begin = UnplacedEvent {
                 event_type: idl::track_event::Type::SliceBegin,

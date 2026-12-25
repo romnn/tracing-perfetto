@@ -32,6 +32,9 @@ pub(crate) const SEQUENCE_CLOCK_ID: u32 = 64;
 /// the preamble first.
 pub(crate) struct TraceSequence {
     sequence_id: u32,
+    /// The process that created the layer, read once because every packet and ID needs it and
+    /// reading it is a system call.
+    process_id: u32,
     process_track_uuid: u64,
     /// The zero point of [`SEQUENCE_CLOCK_ID`].
     epoch: clock::Epoch,
@@ -43,9 +46,11 @@ impl TraceSequence {
     /// Sequence ID 0 is invalid and the tracing service reserves 1 for its own packets, so the
     /// random ID starts at 2.
     pub(crate) fn new() -> Self {
+        let process_id = std::process::id();
         Self {
             sequence_id: rand::random_range(2..=u32::MAX),
-            process_track_uuid: packets::unique_uuid(),
+            process_id,
+            process_track_uuid: packets::unique_uuid(process_id),
             epoch: clock::Epoch::now(),
         }
     }
@@ -53,6 +58,16 @@ impl TraceSequence {
     /// Returns the UUID of the process track that the preamble describes.
     pub(crate) fn process_track_uuid(&self) -> u64 {
         self.process_track_uuid
+    }
+
+    /// Returns a new ID for a track or a correlation of this sequence.
+    pub(crate) fn unique_uuid(&self) -> u64 {
+        packets::unique_uuid(self.process_id)
+    }
+
+    /// Returns the process ID as the trace's signed process ID.
+    fn trace_process_id(&self) -> i32 {
+        i32::try_from(self.process_id).unwrap_or(i32::MAX)
     }
 
     /// Returns the current time on [`SEQUENCE_CLOCK_ID`], in nanoseconds since the epoch.
@@ -79,7 +94,7 @@ impl TraceSequence {
     /// The sequence ID scopes [`SEQUENCE_CLOCK_ID`] to this sequence.
     fn untimestamped_packet(&self) -> idl::TracePacket {
         idl::TracePacket {
-            trusted_pid: Some(i32::try_from(std::process::id()).unwrap_or(i32::MAX)),
+            trusted_pid: Some(self.trace_process_id()),
             optional_trusted_packet_sequence_id: Some(
                 idl::trace_packet::OptionalTrustedPacketSequenceId::TrustedPacketSequenceId(
                     self.sequence_id,
@@ -111,7 +126,10 @@ impl TraceSequence {
 
         idl::Trace {
             packet: vec![
-                packets::process_descriptor_packet(self.process_track_uuid),
+                packets::process_descriptor_packet(
+                    self.process_track_uuid,
+                    self.trace_process_id(),
+                ),
                 idl::TracePacket {
                     data: Some(idl::trace_packet::Data::ClockSnapshot(clock_snapshot)),
                     ..self.untimestamped_packet()

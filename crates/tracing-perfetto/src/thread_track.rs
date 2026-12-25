@@ -4,7 +4,7 @@ use crate::{idl, packets};
 
 thread_local! {
     /// The UUID of the calling thread's track, shared by every layer in the process.
-    static THREAD_TRACK_UUID: u64 = packets::unique_uuid();
+    static THREAD_TRACK_UUID: u64 = packets::unique_uuid(std::process::id());
     /// The kernel's ID for the calling thread as a trace thread ID, read once per thread.
     static TRACE_THREAD_ID: Option<i32> = trace_thread_id(kernel_thread_id());
 }
