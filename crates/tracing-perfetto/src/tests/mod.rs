@@ -5,7 +5,7 @@ use crate::idl;
 use googletest::prelude::*;
 use parking_lot::Mutex;
 use prost::Message;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -158,8 +158,17 @@ fn track_name(descriptor: &idl::TrackDescriptor) -> Option<&str> {
     }
 }
 
-/// Returns the descriptors of span tracks, which describe no process, thread or counter.
+/// Returns the descriptors of the tracks that hold spans, which describe no process, thread or
+/// counter.
+///
+/// The parents that sub-tracks share hold no span and are left out.
 fn span_track_descriptors(trace: &idl::Trace) -> Vec<&idl::TrackDescriptor> {
+    let used: HashSet<u64> = trace
+        .packet
+        .iter()
+        .filter_map(track_event)
+        .filter_map(|event| event.track_uuid)
+        .collect();
     trace
         .packet
         .iter()
@@ -168,8 +177,25 @@ fn span_track_descriptors(trace: &idl::Trace) -> Vec<&idl::TrackDescriptor> {
             descriptor.process.is_none()
                 && descriptor.thread.is_none()
                 && descriptor.counter.is_none()
+                && used.contains(&descriptor.uuid())
         })
         .collect()
+}
+
+/// Returns the name of the track that the sub-track `descriptor` lies below, if that track holds no
+/// span and lies below the process track.
+fn shared_parent_name<'a>(
+    trace: &'a idl::Trace,
+    descriptor: &idl::TrackDescriptor,
+) -> Option<&'a str> {
+    let holding_spans = span_track_descriptors(trace);
+    let mut descriptors = trace.packet.iter().filter_map(track_descriptor);
+    let process_track = descriptors
+        .clone()
+        .find(|descriptor| descriptor.process.is_some())?;
+    let parent = descriptors.find(|parent| parent.uuid == descriptor.parent_uuid)?;
+    let is_shared = parent.parent_uuid == process_track.uuid && !holding_spans.contains(&parent);
+    is_shared.then(|| track_name(parent)).flatten()
 }
 
 /// Returns the UUIDs of the thread tracks described in `trace`.

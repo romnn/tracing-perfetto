@@ -102,9 +102,12 @@ In the Perfetto UI, spans and events appear on these tracks below the process:
   Tracks of the same name merge into one visual track with a lane for each span open at the same
   time, so 50 concurrent `handle` tasks show as one `handle` track with up to 50 lanes.
 - Any other child span nests beneath its parent's slice on the parent's track.
-  A child that overlaps an open sibling, as with `join!`, moves to a sub-track named after it.
-- Events inside a span are instants on the span's track; other events are instants on the
-  recording thread's track.
+  A child that overlaps an open sibling, as with `join!`, moves to a sub-track named after it, and
+  the sub-tracks of one name below tracks of one name merge in the same way.
+- An event inside a span is an instant on the span's track, unless a child of the span is open there,
+  inside which the event would show.
+  Such an event, and any event outside a span, is an instant on the recording thread's track, inside
+  the slice of the span entered there, if any, also when the event names another one as its parent.
 - Each thread's track shows where spans actually ran: every entry of a span is a slice from the
   enter to the exit, so each poll of an instrumented future is one slice on its worker's track.
   A span's entered slices and its lifetime slice share a `correlation_id` of the span's own,
@@ -155,12 +158,12 @@ let layer = PerfettoLayer::new(writer).with_filter(tracing_subscriber::filter::f
 
 A field filter reads the callsite's metadata, so it also selects spans that declare the field
 without a value, as `#[instrument(fields(perfetto))]` does.
-A span that the filter rejects has no slices, and what belongs to it goes on the track of its
-nearest recorded ancestor, whichever spans are entered on the recording thread:
+A span that the filter rejects has no slices, and what belongs to it is placed as if it belonged to
+its nearest recorded ancestor, whichever spans are entered on the recording thread:
 
 - Its recorded children nest on that ancestor's track.
-- An event inside it, or one that names it as its explicit parent, is an instant on that
-  ancestor's track, or on the thread's track when it has no recorded ancestor.
+- An event inside it, or one that names it as its explicit parent, goes where an event of that
+  ancestor goes, or on the thread's track when it has no recorded ancestor.
 
 That holds while the rejected span exists in the registry.
 When its callsite's interest is `never`, the rejected span is `Span::none`, and tracing caches

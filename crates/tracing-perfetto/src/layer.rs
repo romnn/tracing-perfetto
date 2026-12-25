@@ -10,7 +10,9 @@ use crate::process_memory::sampler::{
 };
 use crate::process_memory::{self, ProcessMemorySource};
 use crate::sink::TraceSink;
-use crate::span_state::{self, LayerId, LifetimeSlice, SpanPlacement, SpanState, SpanStates};
+use crate::span_state::{
+    self, EventPlacement, LayerId, LifetimeSlice, SpanPlacement, SpanState, SpanStates,
+};
 use crate::thread_state::ThreadStates;
 use crate::writer::PerfettoWriter;
 use crate::{idl, thread_track};
@@ -150,7 +152,8 @@ impl<W: PerfettoWriter + Send + Sync + 'static> PerfettoLayer<W> {
     /// enter to the exit on the entering thread's track.
     /// Every entered slice of a span carries the span's own `correlation_id`, as its lifetime
     /// slice does, so the Perfetto UI can link exactly that span's slices across threads.
-    /// When disabled, thread tracks hold only events.
+    /// When disabled, thread tracks hold only events, so an event of a span whose child is open lies
+    /// in no slice.
     #[must_use]
     pub fn with_thread_slices(mut self, value: bool) -> Self {
         self.config.thread_slices = value;
@@ -257,17 +260,21 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
 
     /// Writes `event` at `timestamp` on the span track `track_uuid`.
     ///
-    /// The descriptor of a track that `event` is the first to use, if any, goes in the same
-    /// `Trace` message.
+    /// The `descriptors` of tracks that `event` is the first to use go in the same `Trace` message,
+    /// before it.
     fn write_on_span_track(
         &self,
         track_uuid: u64,
-        new_track: Option<idl::TrackDescriptor>,
+        descriptors: Vec<idl::TrackDescriptor>,
         event: UnplacedEvent,
         timestamp: u64,
     ) {
-        let mut trace_packets = Vec::with_capacity(2);
-        trace_packets.extend(new_track.map(packets::track_descriptor_packet));
+        let mut trace_packets = Vec::with_capacity(descriptors.len() + 1);
+        trace_packets.extend(
+            descriptors
+                .into_iter()
+                .map(packets::track_descriptor_packet),
+        );
         trace_packets.push(self.event_packet(event.on_track(track_uuid), timestamp));
         self.write_packets(trace_packets);
     }
@@ -285,7 +292,7 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
     fn begin_lifetime_slice<S>(
         &self,
         span: &SpanRef<'_, S>,
-        own_track_name: Option<&str>,
+        own_track_name: Option<String>,
         begin: UnplacedEvent,
     ) -> LifetimeSlice
     where
@@ -295,22 +302,22 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
         // whose close freed the track.
         let SpanPlacement {
             lifetime,
-            new_track,
+            descriptors,
         } = span_state::place_span(span, self.layer_id, self.sink.sequence(), own_track_name);
         self.write_on_span_track(
-            lifetime.track_uuid,
-            new_track,
+            lifetime.track.uuid,
+            descriptors,
             begin,
             self.sink.sequence().now(),
         );
         lifetime
     }
 
-    /// Returns the lifetime track of the nearest span that the layer records, among the span
-    /// that `event` belongs to and its ancestors.
+    /// Places `event` on the track of the nearest span that the layer records, among the span that
+    /// the event belongs to and its ancestors, as [`span_state::place_event`] does.
     ///
     /// An event belongs to its explicit parent, or else to the current span.
-    fn event_span_track<S>(&self, event: &Event<'_>, ctx: &Context<'_, S>) -> Option<u64>
+    fn place_event<S>(&self, event: &Event<'_>, ctx: &Context<'_, S>) -> Option<EventPlacement>
     where
         S: Subscriber + for<'a> LookupSpan<'a>,
     {
@@ -323,7 +330,7 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
             event.parent()?.clone()
         };
         if let Some(span) = ctx.span(&span_id) {
-            return span_state::nearest_lifetime_track(&span, self.layer_id);
+            return span_state::place_event(&span, self.layer_id, self.sink.sequence());
         }
 
         // The context hides a span that the layer's filter rejected, so the span is looked up in
@@ -332,9 +339,9 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
         if let Some(dispatch) = self.dispatch.get().and_then(WeakDispatch::upgrade)
             && let Some(registry) = dispatch.downcast_ref::<Registry>()
         {
-            return registry
-                .span(&span_id)
-                .and_then(|span| span_state::nearest_lifetime_track(&span, self.layer_id));
+            return registry.span(&span_id).and_then(|span| {
+                span_state::place_event(&span, self.layer_id, self.sink.sequence())
+            });
         }
 
         // A layer that never learned its dispatcher, as inside an `Option` or a `Vec` layer or a
@@ -343,7 +350,7 @@ impl<W: PerfettoWriter> PerfettoLayer<W> {
         // An event inside the rejected span then goes to the innermost recorded span entered on
         // the thread, and one that names it as its explicit parent to the thread's track.
         ctx.event_span(event)
-            .and_then(|span| span_state::nearest_lifetime_track(&span, self.layer_id))
+            .and_then(|span| span_state::place_event(&span, self.layer_id, self.sink.sequence()))
     }
 }
 
@@ -426,7 +433,7 @@ where
                 debug_annotations: debug_annotations.annotations,
                 correlation_id: Some(correlation_id),
             };
-            let lifetime = self.begin_lifetime_slice(&span, naming.track_name.as_deref(), begin);
+            let lifetime = self.begin_lifetime_slice(&span, naming.track_name, begin);
             (Some(lifetime), Vec::new())
         } else {
             // Without a lifetime slice to carry them, the creation fields go on every entered
@@ -493,8 +500,14 @@ where
             annotations,
         } = fields;
 
+        let (span_track, timestamp) = match self.place_event(event, &ctx) {
+            Some(EventPlacement {
+                track_uuid,
+                timestamp,
+            }) => (Some(track_uuid), timestamp),
+            None => (None, self.sink.sequence().now()),
+        };
         // The counter values and the instant share the event's timestamp.
-        let timestamp = self.sink.sequence().now();
         self.event_counters.write(&self.sink, counters, timestamp);
 
         let instant = UnplacedEvent {
@@ -507,8 +520,10 @@ where
             correlation_id: None,
         };
 
-        match self.event_span_track(event, &ctx) {
-            Some(track_uuid) => self.write_on_span_track(track_uuid, None, instant, timestamp),
+        match span_track {
+            Some(track_uuid) => {
+                self.write_on_span_track(track_uuid, Vec::new(), instant, timestamp);
+            }
             None => self.write_on_thread_track(vec![instant], timestamp),
         }
     }
@@ -575,8 +590,8 @@ where
         };
 
         self.write_on_span_track(
-            lifetime.track_uuid,
-            None,
+            lifetime.track.uuid,
+            Vec::new(),
             UnplacedEvent::slice_end(span_state.annotations),
             self.sink.sequence().now(),
         );
