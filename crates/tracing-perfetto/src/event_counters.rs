@@ -59,7 +59,7 @@ impl EventCounterTracks {
         let mut described_now = Vec::new();
         for CounterSample { name, unit, value } in samples {
             let track = tracks.entry(name).or_insert_with(|| EventCounterTrack {
-                uuid: packets::unique_uuid(),
+                uuid: sequence.unique_uuid(),
                 described: false,
             });
             if !track.described {

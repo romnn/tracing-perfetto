@@ -12,6 +12,7 @@
 //! [#9]: https://github.com/romnn/tracing-perfetto/issues/9
 
 use crate::packets::{SourceLocation, UnplacedEvent};
+use crate::sequence::TraceSequence;
 use crate::{idl, packets};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -164,11 +165,11 @@ pub(crate) struct SpanPlacement {
 }
 
 impl SpanPlacement {
-    /// Places the slice on a new track below `parent_uuid`.
+    /// Places the slice on a new track of `sequence` below `parent_uuid`.
     ///
     /// The track's UUID is never reused, so concurrent spans of one name never share a track.
-    fn new_track(parent_uuid: u64, name: &str) -> Self {
-        let track_uuid = packets::unique_uuid();
+    fn new_track(sequence: &TraceSequence, parent_uuid: u64, name: &str) -> Self {
+        let track_uuid = sequence.unique_uuid();
         Self {
             lifetime: LifetimeSlice {
                 track_uuid,
@@ -185,7 +186,8 @@ impl SpanPlacement {
     }
 }
 
-/// Chooses the track of a new span's lifetime slice for the layer `layer_id`.
+/// Chooses the track of a new span's lifetime slice for the layer `layer_id`, which writes on
+/// `sequence`.
 ///
 /// A span with `own_track_name` gets a new track of that name below the process track.
 /// Otherwise the span nests on the track of its nearest recorded ancestor while no other child
@@ -195,14 +197,14 @@ impl SpanPlacement {
 pub(crate) fn place_span<S>(
     span: &SpanRef<'_, S>,
     layer_id: LayerId,
-    process_track_uuid: u64,
+    sequence: &TraceSequence,
     own_track_name: Option<&str>,
 ) -> SpanPlacement
 where
     S: for<'a> LookupSpan<'a>,
 {
     if let Some(track_name) = own_track_name {
-        return SpanPlacement::new_track(process_track_uuid, track_name);
+        return SpanPlacement::new_track(sequence, sequence.process_track_uuid(), track_name);
     }
 
     for ancestor in span.scope().skip(1) {
@@ -229,11 +231,11 @@ where
         }
 
         // Overlap a sibling
-        return SpanPlacement::new_track(ancestor_state.track_uuid, span.name());
+        return SpanPlacement::new_track(sequence, ancestor_state.track_uuid, span.name());
     }
 
     // Root span
-    SpanPlacement::new_track(process_track_uuid, span.name())
+    SpanPlacement::new_track(sequence, sequence.process_track_uuid(), span.name())
 }
 
 /// Returns the lifetime track of the nearest span that the layer `layer_id` records, among
